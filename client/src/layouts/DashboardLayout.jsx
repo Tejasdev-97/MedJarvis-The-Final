@@ -22,7 +22,10 @@ import {
 
 import Logo from "../components/common/Logo";
 
-import { logout } from "../services/authService";
+import {
+    getStoredProfile,
+    logout,
+} from "../services/authService";
 import { dashboardMenus } from "../data/dashboardMenu";
 import EmergencyOverlay from "../components/EmergencyOverlay";
 import PatientEmergencyAlertModal from "../components/emergency/PatientEmergencyAlertModal";
@@ -56,13 +59,9 @@ export default function DashboardLayout() {
     const [patientEmergencyAlerts, setPatientEmergencyAlerts] = useState([]);
     const [emergencyPopupClosed, setEmergencyPopupClosed] = useState(false);
 
-    const profile = JSON.parse(
-        localStorage.getItem("profile") || "{}"
-    );
+    const profile = getStoredProfile() || {};
 
-    const role =
-        profile.role ||
-        "Patient";
+    const role = profile.role || "";
 
     // Fetch live notifications for Super Admin from genuine backend API
     const loadNotifications = async () => {
@@ -166,8 +165,7 @@ export default function DashboardLayout() {
     };
 
     const menu =
-        dashboardMenus[role] ||
-        dashboardMenus.Patient;
+        dashboardMenus[role] || [];
 
     const logoutUser = () => {
         const token = localStorage.getItem("token") || "";
@@ -431,15 +429,15 @@ export default function DashboardLayout() {
                                             group flex items-center rounded-xl
                                             transition-all duration-200
                                             ${collapsed
-                                                ? "h-11 justify-center px-2"
-                                                : "min-h-11 gap-3 px-3"
-                                            }
+                                                    ? "h-11 justify-center px-2"
+                                                    : "min-h-11 gap-3 px-3"
+                                                }
                                             ${active
-                                                ? "bg-[#2D6A4F] text-white shadow-sm dark:bg-emerald-600"
-                                                : isDark
-                                                    ? "text-slate-300 hover:bg-slate-800 hover:text-white"
-                                                    : "text-gray-700 hover:bg-[#F2F7F4] hover:text-[#1B4332]"
-                                            }
+                                                    ? "bg-[#2D6A4F] text-white shadow-sm dark:bg-emerald-600"
+                                                    : isDark
+                                                        ? "text-slate-300 hover:bg-slate-800 hover:text-white"
+                                                        : "text-gray-700 hover:bg-[#F2F7F4] hover:text-[#1B4332]"
+                                                }
                                             `;
                                         }}
                                     >
@@ -518,11 +516,10 @@ export default function DashboardLayout() {
             >
                 {/* SHARED TOP NAVIGATION (ALL ROLES) */}
                 <header
-                    className={`shrink-0 z-30 flex h-14 items-center justify-between border-b px-4 sm:px-6 backdrop-blur transition-colors ${
-                        isDark
+                    className={`shrink-0 z-30 flex h-14 items-center justify-between border-b px-4 sm:px-6 backdrop-blur transition-colors ${isDark
                             ? "bg-slate-900/90 border-slate-800 text-slate-100"
                             : "bg-[#FAF7F2]/95 border-[#E8E0D5] text-gray-900"
-                    }`}
+                        }`}
                 >
                     {/* Left: Mobile Drawer Trigger + Brand */}
                     <div className="flex items-center gap-2 sm:gap-3">
@@ -530,11 +527,10 @@ export default function DashboardLayout() {
                             type="button"
                             onClick={() => setMobileOpen(true)}
                             aria-label="Open navigation menu"
-                            className={`flex h-9 w-9 items-center justify-center rounded-xl shadow-sm md:hidden ${
-                                isDark
+                            className={`flex h-9 w-9 items-center justify-center rounded-xl shadow-sm md:hidden ${isDark
                                     ? "bg-slate-800 text-slate-100 ring-1 ring-slate-700"
                                     : "bg-white text-[#2D6A4F] ring-1 ring-[#E8E0D5]"
-                            }`}
+                                }`}
                         >
                             <Menu size={20} />
                         </button>
@@ -555,11 +551,10 @@ export default function DashboardLayout() {
                                 }}
                                 aria-expanded={langOpen}
                                 aria-label="Select language"
-                                className={`flex items-center gap-1.5 rounded-xl py-1.5 px-2.5 text-xs font-bold border transition ${
-                                    isDark
+                                className={`flex items-center gap-1.5 rounded-xl py-1.5 px-2.5 text-xs font-bold border transition ${isDark
                                         ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
                                         : "bg-white border-[#E8E0D5] text-gray-800 hover:bg-[#F2F7F4]"
-                                }`}
+                                    }`}
                             >
                                 <Globe
                                     size={15}
@@ -568,9 +563,8 @@ export default function DashboardLayout() {
                                 <span className="uppercase">{language}</span>
                                 <ChevronDown
                                     size={13}
-                                    className={`transition-transform duration-200 ${
-                                        langOpen ? "rotate-180" : ""
-                                    }`}
+                                    className={`transition-transform duration-200 ${langOpen ? "rotate-180" : ""
+                                        }`}
                                 />
                             </button>
 
@@ -588,11 +582,10 @@ export default function DashboardLayout() {
                                                     setLanguage(lang);
                                                     setLangOpen(false);
                                                 }}
-                                                className={`w-full flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition ${
-                                                    language === lang
+                                                className={`w-full flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition ${language === lang
                                                         ? "bg-[#E5F6EA] text-[#164B45] dark:bg-emerald-950/60 dark:text-emerald-300 font-bold"
                                                         : "text-gray-700 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800"
-                                                }`}
+                                                    }`}
                                             >
                                                 <span>{lang}</span>
                                                 {language === lang && (
@@ -636,15 +629,13 @@ export default function DashboardLayout() {
                             <div className="absolute inset-0 flex items-center justify-between px-2 pointer-events-none">
                                 <Sun
                                     size={12}
-                                    className={`transition-opacity duration-200 ${
-                                        isDark ? "opacity-35 text-slate-400" : "opacity-0"
-                                    }`}
+                                    className={`transition-opacity duration-200 ${isDark ? "opacity-35 text-slate-400" : "opacity-0"
+                                        }`}
                                 />
                                 <Moon
                                     size={12}
-                                    className={`transition-opacity duration-200 ${
-                                        isDark ? "opacity-0" : "opacity-35 text-slate-500"
-                                    }`}
+                                    className={`transition-opacity duration-200 ${isDark ? "opacity-0" : "opacity-35 text-slate-500"
+                                        }`}
                                 />
                             </div>
 
@@ -731,11 +722,10 @@ export default function DashboardLayout() {
                                                             setNotifOpen(false);
                                                             navigate("/privacy?tab=alerts");
                                                         }}
-                                                        className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
-                                                            !a.isRead
+                                                        className={`p-2.5 rounded-xl border transition-all cursor-pointer ${!a.isRead
                                                                 ? "bg-red-50/70 border-red-200 dark:bg-red-950/30 dark:border-red-900"
                                                                 : "bg-white border-slate-100 hover:bg-gray-50 dark:bg-slate-900 dark:border-slate-800 dark:hover:bg-slate-800/50"
-                                                        }`}
+                                                            }`}
                                                     >
                                                         <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                                                             {a.title || "Emergency Access Alert"}
@@ -808,11 +798,10 @@ export default function DashboardLayout() {
                                                 notifications.map((item) => (
                                                     <div
                                                         key={item.id}
-                                                        className={`group relative p-2.5 rounded-xl border transition-all ${
-                                                            item.unread
+                                                        className={`group relative p-2.5 rounded-xl border transition-all ${item.unread
                                                                 ? "bg-[#FAF7F2] border-[#E8E0D5] dark:bg-slate-800/70 dark:border-slate-700"
                                                                 : "bg-white border-transparent hover:bg-gray-50 dark:bg-slate-900 dark:hover:bg-slate-800/40"
-                                                        }`}
+                                                            }`}
                                                     >
                                                         <div className="flex items-start justify-between gap-2">
                                                             <div
@@ -916,7 +905,20 @@ export default function DashboardLayout() {
                                         </div>
                                     </div>
 
-                                    <div className="pt-3">
+                                    <div className="pt-3 space-y-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setProfileOpen(false);
+                                                localStorage.removeItem("profiles");
+                                                navigate("/profiles");
+                                            }}
+                                            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[#FAF7F2] hover:bg-[#EDF3EF] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#164B45] dark:text-emerald-300 border border-[#E8E0D5] dark:border-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                                        >
+                                            <UserCircle size={15} />
+                                            <span>{t("Switch Profile")}</span>
+                                        </button>
+
                                         <button
                                             type="button"
                                             onClick={() => {

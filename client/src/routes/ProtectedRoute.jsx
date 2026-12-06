@@ -1,21 +1,21 @@
 import { Navigate } from "react-router-dom";
-import { getToken } from "../services/authService";
+import {
+    clearAuthStorage,
+    getStoredProfile,
+    getToken,
+} from "../services/authService";
 
 export default function ProtectedRoute({ allowedRoles, children }) {
     const token = getToken();
+    const profile = getStoredProfile();
 
-    if (!token) {
+    if (!token || !profile) {
+        clearAuthStorage();
         return <Navigate to="/login" replace />;
     }
 
     if (allowedRoles && allowedRoles.length > 0) {
-        let userRole = "";
-        try {
-            const profile = JSON.parse(localStorage.getItem("profile") || "{}");
-            userRole = profile.role || "";
-        } catch {
-            userRole = "";
-        }
+        const userRole = profile.role || "";
 
         if (!allowedRoles.includes(userRole)) {
             return <Navigate to="/dashboard" replace />;

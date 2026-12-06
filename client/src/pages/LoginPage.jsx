@@ -6,7 +6,13 @@ import Card from "../components/common/Card";
 import Logo from "../components/common/Logo";
 import LoginForm from "../components/auth/LoginForm";
 
-import { loginUser, saveToken } from "../services/authService";
+import {
+    VALID_ROLES,
+    clearAuthStorage,
+    loginUser,
+    saveSelectionToken,
+    saveToken,
+} from "../services/authService";
 import { useTheme } from "../context/ThemeContext";
 import { useLanguage } from "../context/LanguageContext";
 
@@ -19,30 +25,53 @@ export default function LoginPage() {
     const [error, setError] = useState("");
 
     const handleLogin = async (data) => {
-        console.log("HANDLE LOGIN", data);
         setLoading(true);
         setError("");
 
         try {
             const res = await loginUser(data.phone, data.pin);
 
-            if (res.success) {
-                if (res.multipleProfiles) {
-                    localStorage.setItem("profiles", JSON.stringify(res.profiles));
-                    navigate("/profiles");
-                    return;
-                }
-
-                saveToken(res.token);
-                localStorage.setItem("profile", JSON.stringify(res.profile));
-                navigate("/dashboard");
+            if (!res || typeof res !== "object" || !res.success) {
+                throw new Error(res?.message || t("Unexpected login response from server."));
             }
-        } catch (err) {
-            console.log("LOGIN ERROR:", err);
-            console.log("STATUS:", err.response?.status);
-            console.log("DATA:", err.response?.data);
 
-            setError(err.response?.data?.message || t("Login Failed"));
+            const hasMultiple =
+                Boolean(res.multipleProfiles) ||
+                (Array.isArray(res.profiles) && res.profiles.length > 1);
+
+            if (hasMultiple) {
+                if (!Array.isArray(res.profiles) || res.profiles.length === 0) {
+                    throw new Error(t("No linked profiles were returned by the server."));
+                }
+                clearAuthStorage();
+                localStorage.setItem("profiles", JSON.stringify(res.profiles));
+                saveSelectionToken(res.selectionToken);
+                navigate("/profiles");
+                return;
+            }
+
+            if (
+                !res.token ||
+                !res.profile ||
+                !VALID_ROLES.includes(res.profile.role)
+            ) {
+                clearAuthStorage();
+                throw new Error(
+                    t("Incomplete authentication response. Please contact support or try again.")
+                );
+            }
+
+            if (!saveToken(res.token)) {
+                clearAuthStorage();
+                throw new Error(t("Received an invalid session token."));
+            }
+
+            localStorage.removeItem("profiles");
+            sessionStorage.removeItem("mj_selection_token");
+            localStorage.setItem("profile", JSON.stringify(res.profile));
+            navigate("/dashboard");
+        } catch (err) {
+            setError(err.response?.data?.message || err.message || t("Login Failed"));
         } finally {
             setLoading(false);
         }

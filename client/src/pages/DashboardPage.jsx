@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../services/api";
+import { getStoredProfile } from "../services/authService";
 
 import StatCard from "../components/dashboard/StatCard";
 import QuickActions from "../components/dashboard/QuickActions";
@@ -25,15 +26,14 @@ export default function DashboardPage() {
     const [scanQrOpen, setScanQrOpen] = useState(false);
     const [qrToast, setQrToast] = useState("");
 
-    const profile = JSON.parse(
-        localStorage.getItem("profile") || "{}"
-    );
+    const storedProfile = getStoredProfile();
+    const profile = storedProfile || {};
 
-    const role = profile.role || "Patient";
+    const role = storedProfile?.role || "";
 
     const config =
         dashboardConfig[role] ||
-        dashboardConfig.Patient;
+        null;
 
     useEffect(() => {
         let mounted = true;
@@ -253,6 +253,10 @@ export default function DashboardPage() {
     }
 
     const isSuperAdmin = role === "Super Admin";
+
+    if (!storedProfile || !config) {
+        return null;
+    }
 
     return (
         <div className={isSuperAdmin ? "space-y-3.5" : "space-y-6"}>

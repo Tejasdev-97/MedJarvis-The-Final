@@ -110,9 +110,17 @@ export const createFirstProfile = async (req, res) => {
 // Login Step 1
 export const loginUser = async (req, res) => {
     try {
-        const { phone, pin } = req.body;
+        const cleanPhone = String(req.body?.phone || "").trim();
+        const rawPin = String(req.body?.pin || "").trim();
 
-        const account = await User.findOne({ phone });
+        if (!cleanPhone || !rawPin) {
+            return res.status(400).json({
+                success: false,
+                message: "Phone number and PIN are required.",
+            });
+        }
+
+        const account = await User.findOne({ phone: cleanPhone });
 
         if (!account) {
             return res.status(401).json({
@@ -121,7 +129,14 @@ export const loginUser = async (req, res) => {
             });
         }
 
-        const isMatch = await bcrypt.compare(pin, account.pin);
+        if (account.accountStatus && account.accountStatus !== "Active") {
+            return res.status(403).json({
+                success: false,
+                message: "Account is inactive or blocked.",
+            });
+        }
+
+        const isMatch = await bcrypt.compare(rawPin, account.pin);
 
         if (!isMatch) {
             return res.status(401).json({
@@ -166,9 +181,19 @@ export const loginUser = async (req, res) => {
             });
         }
 
+        const selectionToken = jwt.sign(
+            {
+                accountId: account._id,
+                step: "profile_selection",
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: "10m" }
+        );
+
         res.status(200).json({
             success: true,
             multipleProfiles: true,
+            selectionToken,
             profiles,
         });
     } catch (error) {
@@ -181,7 +206,14 @@ export const loginUser = async (req, res) => {
 
 export const selectProfile = async (req, res) => {
     try {
-        const { profileId } = req.body;
+        const { profileId, selectionToken } = req.body || {};
+
+        if (!profileId) {
+            return res.status(400).json({
+                success: false,
+                message: "profileId is required.",
+            });
+        }
 
         const profile = await Profile.findById(profileId)
             .populate("patient")
@@ -191,6 +223,57 @@ export const selectProfile = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "Profile Not Found",
+            });
+        }
+
+        if (profile.profileStatus !== "Active") {
+            return res.status(403).json({
+                success: false,
+                message: "Selected profile is inactive.",
+            });
+        }
+
+        // Verify caller owns this account via either login selectionToken or active session JWT
+        const authHeader = req.headers.authorization || "";
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : "";
+
+        if (selectionToken) {
+            try {
+                const decodedSel = jwt.verify(selectionToken, process.env.JWT_SECRET);
+                if (
+                    decodedSel.step !== "profile_selection" ||
+                    String(decodedSel.accountId) !== String(profile.account)
+                ) {
+                    return res.status(403).json({
+                        success: false,
+                        message: "Profile does not belong to the authenticated account.",
+                    });
+                }
+            } catch {
+                return res.status(401).json({
+                    success: false,
+                    message: "Profile selection session expired. Please login again.",
+                });
+            }
+        } else if (bearerToken) {
+            try {
+                const decodedAuth = jwt.verify(bearerToken, process.env.JWT_SECRET);
+                if (String(decodedAuth.accountId) !== String(profile.account)) {
+                    return res.status(403).json({
+                        success: false,
+                        message: "Access denied. Profile belongs to another account.",
+                    });
+                }
+            } catch {
+                return res.status(401).json({
+                    success: false,
+                    message: "Session expired. Please login again.",
+                });
+            }
+        } else {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication or profile selection token is required.",
             });
         }
 
@@ -216,6 +299,35 @@ export const selectProfile = async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({
+            success: false,
+            message: error.message,
+        });
+    }
+};
+
+export const getMyProfiles = async (req, res) => {
+    try {
+        const accountId = req.user?.accountId;
+        if (!accountId) {
+            return res.status(401).json({
+                success: false,
+                message: "Not authorized.",
+            });
+        }
+
+        const profiles = await Profile.find({
+            account: accountId,
+            profileStatus: "Active",
+        })
+            .populate("patient")
+            .populate("hospitalRef", "name hospitalCode hospitalId");
+
+        return res.status(200).json({
+            success: true,
+            data: profiles,
+        });
+    } catch (error) {
+        return res.status(500).json({
             success: false,
             message: error.message,
         });

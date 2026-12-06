@@ -10,6 +10,7 @@ import {
     createStaffProfile,
     getAllHospitalManagers,
     getProfiles,
+    getMyProfiles,
 } from "../controllers/authController.js";
 
 import protect from "../middleware/authMiddleware.js";
@@ -25,6 +26,8 @@ router.post("/create-hospital-manager", protect, createHospitalManagerProfile);
 router.post("/create-staff-profile", protect, createStaffProfile);
 
 router.get("/profiles/all-managers", protect, getAllHospitalManagers);
+
+router.get("/my-profiles", protect, getMyProfiles);
 
 router.get("/profiles/:accountId", protect, getProfiles);
 
