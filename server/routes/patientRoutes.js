@@ -88,7 +88,7 @@ router.get(
 );
 
 // ============================================================
-// UPDATE PATIENT  (Super Admin, Hospital Manager, Health Worker)
+// UPDATE PATIENT (Super Admin, Hospital Manager, Health Worker)
 // ============================================================
 router.put(
     "/:id",
@@ -98,7 +98,6 @@ router.put(
         "Hospital Manager",
         "Health Worker"
     ),
-    requirePatientAccess({ scope: "PROFILE", idParam: "id" }),
     updatePatient
 );
 

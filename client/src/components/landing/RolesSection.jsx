@@ -4,7 +4,7 @@ import {
     Heart,
     Shield,
     Stethoscope,
-    UserRound
+    UserRound,
 } from "lucide-react";
 import { useLanguage } from "../../context/LanguageContext";
 
@@ -15,103 +15,141 @@ export default function RolesSection({ darkMode }) {
         {
             icon: Heart,
             title: t("Patients"),
-            description: t("Manage medical records, monitor health, access AI assistance and securely share health information whenever needed."),
-            color: "text-red-500",
-            bg: "bg-red-100"
+            description: t(
+                "View timelines, monitor ESP32 vitals, control granular QR consent in the Privacy Center, and review AI health summaries."
+            ),
+            badgeClass: darkMode
+                ? "bg-rose-950/70 text-rose-400 border border-rose-900/60"
+                : "bg-rose-50 text-rose-600",
         },
         {
             icon: Stethoscope,
             title: t("Doctors"),
-            description: t("Review patient history, receive AI-powered insights, manage appointments and provide better clinical decisions."),
-            color: "text-green-600",
-            bg: "bg-green-100"
+            description: t(
+                "Scan patient QR cards, record clinical visit notes, inspect timelines, and prescribe medicines with interaction safety checks."
+            ),
+            badgeClass: darkMode
+                ? "bg-emerald-950/80 text-emerald-400 border border-emerald-800/60"
+                : "bg-[#E8F3EC] text-[#2D6A4F]",
         },
         {
             icon: UserRound,
             title: t("Health Workers"),
-            description: t("Support rural healthcare through home visits, offline patient management and digital healthcare tools."),
-            color: "text-blue-600",
-            bg: "bg-blue-100"
+            description: t(
+                "Register patients, upload external records, bulk-import community registries, and run wearable Spot or Continuous vitals checks."
+            ),
+            badgeClass: darkMode
+                ? "bg-sky-950/70 text-sky-400 border border-sky-900/60"
+                : "bg-sky-50 text-sky-600",
         },
         {
             icon: Ambulance,
             title: t("Ambulance"),
-            description: t("Receive emergency alerts, navigate efficiently and access essential patient information during emergencies."),
-            color: "text-orange-500",
-            bg: "bg-orange-100"
+            description: t(
+                "Claim active dispatches, inspect patient GPS locations and maps links, navigate routes, and record hospital handover notes."
+            ),
+            badgeClass: darkMode
+                ? "bg-amber-950/70 text-amber-400 border border-amber-900/60"
+                : "bg-amber-50 text-amber-600",
         },
         {
             icon: Building2,
-            title: t("Hospitals"),
-            description: t("Coordinate departments, manage patient flow and monitor healthcare resources from one platform."),
-            color: "text-purple-600",
-            bg: "bg-purple-100"
+            title: t("Hospital Managers"),
+            description: t(
+                "Create and oversee Doctors, Health Workers, and Ambulance Staff profiles aligned with their assigned hospital."
+            ),
+            badgeClass: darkMode
+                ? "bg-purple-950/60 text-purple-300 border border-purple-900/60"
+                : "bg-purple-50 text-purple-600",
         },
         {
             icon: Shield,
-            title: t("Administrators"),
-            description: t("Monitor the platform, manage users, maintain security and oversee healthcare operations efficiently."),
-            color: "text-indigo-600",
-            bg: "bg-indigo-100"
-        }
+            title: t("Super Admins"),
+            description: t(
+                "Manage hospitals, user accounts, emergency break-glass access policies, system notifications, and full audit trails."
+            ),
+            badgeClass: darkMode
+                ? "bg-teal-950/70 text-teal-400 border border-teal-900/60"
+                : "bg-teal-50 text-teal-700",
+        },
     ];
 
     return (
         <section
             id="roles"
-            className="
-                scroll-mt-24
-                py-24
-                px-6
-            "
+            className={`
+                scroll-mt-20
+                py-16
+                sm:py-20
+                px-4
+                sm:px-6
+                border-y
+                transition-colors
+                duration-300
+                ${
+                    darkMode
+                        ? "bg-[#0F1B1E] border-slate-800/80"
+                        : "bg-[#F3EFE7]/75 border-[#E8E0D5]"
+                }
+            `}
         >
             <div className="max-w-7xl mx-auto">
                 {/* Header */}
                 <div className="text-center max-w-3xl mx-auto">
                     <span
-                        className="
+                        className={`
                             inline-flex
                             items-center
                             rounded-full
-                            bg-green-100
                             px-4
-                            py-2
-                            text-sm
+                            py-1.5
+                            text-xs
+                            sm:text-sm
                             font-semibold
-                            text-[#2D6A4F]
-                        "
+                            border
+                            ${
+                                darkMode
+                                    ? "bg-emerald-950/70 border-emerald-800/70 text-emerald-300"
+                                    : "bg-[#E8F3EC] border-[#2D6A4F]/15 text-[#1B4332]"
+                            }
+                        `}
                     >
                         {t("Built For Everyone")}
                     </span>
 
                     <h2
                         className={`
-                            mt-6
-                            text-4xl
+                            mt-4
+                            text-3xl
+                            sm:text-4xl
                             lg:text-5xl
                             font-bold
-                            ${darkMode ? "text-white" : "text-[#111827]"}
+                            tracking-tight
+                            ${darkMode ? "text-slate-50" : "text-[#111827]"}
                         `}
                     >
                         {t("One Platform.")}
                         <br />
-                        {t("Multiple Healthcare Roles.")}
+                        {t("Six Healthcare Roles.")}
                     </h2>
 
                     <p
                         className={`
-                            mt-6
-                            text-lg
-                            leading-8
-                            ${darkMode ? "text-gray-300" : "text-gray-600"}
+                            mt-4
+                            text-base
+                            sm:text-lg
+                            leading-relaxed
+                            ${darkMode ? "text-slate-300" : "text-[#4B5563]"}
                         `}
                     >
-                        {t("MedJarvis connects every stakeholder in the healthcare ecosystem through one secure and intelligent platform.")}
+                        {t(
+                            "Every profile sees only the clinical workflows, patient data, and administrative controls authorized for its role."
+                        )}
                     </p>
                 </div>
 
                 {/* Cards */}
-                <div className="mt-20 grid gap-8 md:grid-cols-2 xl:grid-cols-3">
+                <div className="mt-12 sm:mt-14 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {roles.map((role) => {
                         const Icon = role.icon;
 
@@ -120,38 +158,50 @@ export default function RolesSection({ darkMode }) {
                                 key={role.title}
                                 className={`
                                     group
-                                    rounded-3xl
-                                    p-8
-                                    shadow-lg
+                                    rounded-2xl
+                                    p-6
+                                    sm:p-7
+                                    border
                                     transition-all
-                                    duration-300
-                                    hover:-translate-y-2
-                                    hover:shadow-2xl
-                                    ${darkMode ? 'bg-slate-900 text-slate-100 border border-slate-800' : 'bg-white text-gray-900'}
+                                    duration-200
+                                    hover:-translate-y-1
+                                    ${
+                                        darkMode
+                                            ? "bg-[#122125] border-slate-800 text-slate-100 hover:border-emerald-800/80 shadow-lg shadow-black/20"
+                                            : "bg-white border-[#E8E0D5] text-[#111827] hover:border-[#2D6A4F]/35 shadow-sm hover:shadow-md"
+                                    }
                                 `}
                             >
                                 <div
                                     className={`
-                                        h-16
-                                        w-16
-                                        rounded-2xl
+                                        h-12
+                                        w-12
+                                        rounded-xl
                                         flex
                                         items-center
                                         justify-center
-                                        ${role.bg}
+                                        transition-transform
+                                        duration-200
+                                        group-hover:scale-105
+                                        ${role.badgeClass}
                                     `}
                                 >
-                                    <Icon
-                                        size={30}
-                                        className={role.color}
-                                    />
+                                    <Icon size={24} />
                                 </div>
 
-                                <h3 className={`mt-6 text-2xl font-bold ${darkMode ? 'text-white' : 'text-[#111827]'}`}>
+                                <h3
+                                    className={`mt-5 text-lg sm:text-xl font-bold ${
+                                        darkMode ? "text-slate-50" : "text-[#111827]"
+                                    }`}
+                                >
                                     {role.title}
                                 </h3>
 
-                                <p className={`mt-4 leading-7 ${darkMode ? 'text-slate-300' : 'text-gray-600'}`}>
+                                <p
+                                    className={`mt-2.5 text-sm sm:text-[15px] leading-relaxed ${
+                                        darkMode ? "text-slate-300" : "text-[#4B5563]"
+                                    }`}
+                                >
                                     {role.description}
                                 </p>
                             </div>

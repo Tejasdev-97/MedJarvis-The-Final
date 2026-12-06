@@ -82,6 +82,8 @@ const auditLogSchema = new mongoose.Schema(
                 "CONSENT_REVOKED",
                 "CONSENT_EXPIRED",
                 "EMERGENCY_ACCESS",
+                "EMERGENCY_ACCESS_EXPIRED",
+                "EMERGENCY_CONFIG_UPDATED",
                 "CONSENT_PIN_USED",
                 "CONSENT_PIN_FAILED",
                 "OTHER",

@@ -18,7 +18,7 @@ import {
     Clock,
     User,
 } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
 
 // ─────────────────────────────────────────────────────────────
@@ -102,11 +102,10 @@ function VoiceRecorder({ onTranscriptChange, transcript }) {
             <button
                 type="button"
                 onClick={toggleRecording}
-                className={`relative flex items-center gap-3 px-6 py-3 rounded-2xl font-bold text-white transition-all duration-200 ${
-                    isRecording
+                className={`relative flex items-center gap-3 px-6 py-3 rounded-2xl font-bold text-white transition-all duration-200 ${isRecording
                         ? "bg-red-600 hover:bg-red-700 shadow-lg shadow-red-200 dark:shadow-red-900/30"
                         : "bg-[#2D6A4F] hover:bg-[#1B4332] dark:bg-emerald-600 dark:hover:bg-emerald-500"
-                }`}
+                    }`}
             >
                 {isRecording ? (
                     <>
@@ -136,19 +135,33 @@ function VoiceRecorder({ onTranscriptChange, transcript }) {
 // Confirmation Gate
 // ─────────────────────────────────────────────────────────────
 
-function ConfirmationGate({ extracted, rawTranscript, followUpDate, onFollowUpDateChange, onConfirm, onBack, saving }) {
+function ConfirmationGate({
+    extracted,
+    onExtractedChange,
+    rawTranscript,
+    followUpDate,
+    onFollowUpDateChange,
+    onConfirm,
+    onBack,
+    saving,
+}) {
 
     return (
         <div className="space-y-6">
             <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex gap-3">
                 <AlertCircle size={20} className="text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
                 <p className="text-sm text-amber-800 dark:text-amber-300 font-medium leading-5">
-                    Review the AI-extracted information below before saving.
-                    Nothing is recorded until you confirm. You may edit any field.
+                    Review and edit the consultation details below before saving.
+                    Nothing is recorded until you confirm.
                 </p>
             </div>
 
-            <ExtractedFields extracted={extracted} followUpDate={followUpDate} onFollowUpDateChange={onFollowUpDateChange} />
+            <ExtractedFields
+                extracted={extracted}
+                onExtractedChange={onExtractedChange}
+                followUpDate={followUpDate}
+                onFollowUpDateChange={onFollowUpDateChange}
+            />
 
             <div className="flex flex-col sm:flex-row gap-3">
                 <button
@@ -185,7 +198,12 @@ function ConfirmationGate({ extracted, rawTranscript, followUpDate, onFollowUpDa
     );
 }
 
-function ExtractedFields({ extracted, followUpDate, onFollowUpDateChange }) {
+function ExtractedFields({
+    extracted,
+    onExtractedChange,
+    followUpDate,
+    onFollowUpDateChange,
+}) {
 
     const [expanded, setExpanded] = useState({ notes: true, symptoms: true });
 
@@ -199,13 +217,22 @@ function ExtractedFields({ extracted, followUpDate, onFollowUpDateChange }) {
             <div className="bg-white dark:bg-slate-900 border border-[#E8E0D5] dark:border-slate-800 rounded-2xl p-5">
                 <div className="flex items-center gap-2 mb-2">
                     <Stethoscope size={16} className="text-[#2D6A4F] dark:text-emerald-400" />
-                    <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm uppercase tracking-wide">
+                    <label className="font-bold text-slate-900 dark:text-slate-100 text-sm uppercase tracking-wide">
                         Chief Complaint
-                    </h3>
+                    </label>
                 </div>
-                <p className="text-slate-800 dark:text-slate-200 font-medium">
-                    {extracted.chiefComplaint || <span className="text-slate-400 italic">Not identified</span>}
-                </p>
+                <input
+                    type="text"
+                    value={extracted.chiefComplaint || ""}
+                    onChange={(e) =>
+                        onExtractedChange((prev) => ({
+                            ...prev,
+                            chiefComplaint: e.target.value,
+                        }))
+                    }
+                    placeholder="Enter primary reason for visit..."
+                    className="w-full border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                />
             </div>
 
             {/* Symptoms */}
@@ -228,19 +255,22 @@ function ExtractedFields({ extracted, followUpDate, onFollowUpDateChange }) {
                     )}
                 </button>
                 {expanded.symptoms && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                        {extracted.symptoms?.length > 0 ? (
-                            extracted.symptoms.map((s, i) => (
-                                <span
-                                    key={i}
-                                    className="px-3 py-1 bg-[#D8F3DC] dark:bg-emerald-950 text-[#1B4332] dark:text-emerald-300 rounded-full text-sm font-medium"
-                                >
-                                    {s}
-                                </span>
-                            ))
-                        ) : (
-                            <span className="text-slate-400 italic text-sm">No symptoms identified</span>
-                        )}
+                    <div className="mt-3 space-y-2">
+                        <input
+                            type="text"
+                            value={(extracted.symptoms || []).join(", ")}
+                            onChange={(e) =>
+                                onExtractedChange((prev) => ({
+                                    ...prev,
+                                    symptoms: e.target.value
+                                        .split(",")
+                                        .map((s) => s.trim())
+                                        .filter(Boolean),
+                                }))
+                            }
+                            placeholder="Comma-separated symptoms (e.g. Fever, Cough)"
+                            className="w-full border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                        />
                     </div>
                 )}
             </div>
@@ -265,9 +295,18 @@ function ExtractedFields({ extracted, followUpDate, onFollowUpDateChange }) {
                     )}
                 </button>
                 {expanded.notes && (
-                    <p className="mt-3 text-slate-800 dark:text-slate-200 font-medium leading-6 text-sm">
-                        {extracted.clinicalNotes || <span className="text-slate-400 italic">No clinical notes found</span>}
-                    </p>
+                    <textarea
+                        rows={4}
+                        value={extracted.clinicalNotes || ""}
+                        onChange={(e) =>
+                            onExtractedChange((prev) => ({
+                                ...prev,
+                                clinicalNotes: e.target.value,
+                            }))
+                        }
+                        placeholder="Enter clinical findings and plan..."
+                        className="mt-3 w-full border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3.5 py-2.5 text-sm leading-6 focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                    />
                 )}
             </div>
 
@@ -335,11 +374,10 @@ function VisitCard({ visit }) {
                                     {visit.doctor.displayName}
                                 </span>
                             )}
-                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                                visit.source === "VOICE"
+                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${visit.source === "VOICE"
                                     ? "bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300"
                                     : "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300"
-                            }`}>
+                                }`}>
                                 {visit.source || "MANUAL"}
                             </span>
                         </div>
@@ -392,6 +430,7 @@ function VisitCard({ visit }) {
 
 export default function DoctorVisitPage() {
 
+    const navigate = useNavigate();
     const { patientId: urlPatientId } = useParams();
 
     const profile = JSON.parse(localStorage.getItem("profile") || "{}");
@@ -643,6 +682,7 @@ export default function DoctorVisitPage() {
                     {step === "confirm" && extracted && (
                         <ConfirmationGate
                             extracted={extracted}
+                            onExtractedChange={setExtracted}
                             rawTranscript={transcript}
                             followUpDate={followUpDate}
                             onFollowUpDateChange={setFollowUpDate}
@@ -663,12 +703,24 @@ export default function DoctorVisitPage() {
                             <p className="text-slate-600 dark:text-slate-400 mb-6">
                                 The consultation note has been recorded and added to the patient's medical timeline.
                             </p>
-                            <button
-                                onClick={reset}
-                                className="px-6 py-3 bg-[#2D6A4F] hover:bg-[#1B4332] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold rounded-xl transition"
-                            >
-                                Record Another Visit
-                            </button>
+                            <div className="flex flex-wrap justify-center gap-3">
+                                <button
+                                    type="button"
+                                    onClick={reset}
+                                    className="px-6 py-3 bg-[#2D6A4F] hover:bg-[#1B4332] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold rounded-xl transition"
+                                >
+                                    Record Another Visit
+                                </button>
+                                {urlPatientId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => navigate(`/patient-summary/${urlPatientId}`)}
+                                        className="px-6 py-3 border border-[#E8E0D5] dark:border-slate-700 text-slate-800 dark:text-slate-200 font-bold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                                    >
+                                        Back to Patient Summary
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     )}
                 </div>

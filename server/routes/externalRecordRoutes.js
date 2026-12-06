@@ -1,12 +1,16 @@
 import express from "express";
+import multer from "multer";
 import protect from "../middleware/authMiddleware.js";
 import authorizeRoles from "../middleware/roleMiddleware.js";
 import requirePatientAccess from "../middleware/requirePatientAccess.js";
+import upload from "../middleware/uploadMiddleware.js";
 
 import {
     addExternalRecord,
     getExternalRecords,
     getExternalRecord,
+    previewExternalRecord,
+    thumbnailExternalRecord,
     verifyExternalRecord,
     deleteExternalRecord,
 } from "../controllers/externalRecordController.js";
@@ -14,12 +18,16 @@ import {
 const router = express.Router();
 
 // ============================================================
-// PATIENT: Add their own external record
+// PATIENT: Add external record (GridFS upload + optional thumbnail)
 // ============================================================
 router.post(
     "/",
     protect,
     authorizeRoles("Patient", "Doctor", "Health Worker", "Hospital Manager", "Super Admin"),
+    upload.fields([
+        { name: "document", maxCount: 1 },
+        { name: "thumbnail", maxCount: 1 },
+    ]),
     addExternalRecord
 );
 
@@ -67,6 +75,38 @@ router.get(
 );
 
 // ============================================================
+// PREVIEW (authenticated private GridFS binary stream)
+// ============================================================
+router.get(
+    "/:id/preview",
+    protect,
+    authorizeRoles(
+        "Patient",
+        "Doctor",
+        "Health Worker",
+        "Hospital Manager",
+        "Super Admin"
+    ),
+    previewExternalRecord
+);
+
+// ============================================================
+// THUMBNAIL (authenticated private GridFS thumbnail stream)
+// ============================================================
+router.get(
+    "/:id/thumbnail",
+    protect,
+    authorizeRoles(
+        "Patient",
+        "Doctor",
+        "Health Worker",
+        "Hospital Manager",
+        "Super Admin"
+    ),
+    thumbnailExternalRecord
+);
+
+// ============================================================
 // VERIFY A RECORD  (clinical staff only)
 // ============================================================
 router.patch(
@@ -77,13 +117,28 @@ router.patch(
 );
 
 // ============================================================
-// DELETE  (soft delete)
+// DELETE  (Patient only — Permanent MongoDB + GridFS deletion)
 // ============================================================
 router.delete(
     "/:id",
     protect,
-    authorizeRoles("Patient", "Super Admin"),
+    authorizeRoles("Patient"),
     deleteExternalRecord
 );
+
+// ============================================================
+// Multer error handler — converts file-upload errors to 400
+// ============================================================
+// eslint-disable-next-line no-unused-vars
+router.use((err, req, res, next) => {
+    if (
+        err instanceof multer.MulterError ||
+        err?.message?.includes("not allowed") ||
+        err?.message?.includes("File validation failed")
+    ) {
+        return res.status(400).json({ success: false, message: err.message });
+    }
+    next(err);
+});
 
 export default router;

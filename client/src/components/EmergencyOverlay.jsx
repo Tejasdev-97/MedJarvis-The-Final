@@ -19,7 +19,17 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io } from "socket.io-client";
+import { Capacitor } from "@capacitor/core";
 import api from "../services/api";
+import {
+    getLatestTrackedLocation,
+    requestSingleLocationFix,
+} from "../utils/patientLocationTracker";
+import {
+    buildSmsHref,
+    buildTelHref,
+    getCommunicationEnvironment,
+} from "../utils/communicationCapabilities";
 
 // ================================================================
 // CONSTANTS
@@ -400,6 +410,39 @@ export default function EmergencyOverlay() {
 
         const fd = fallDataRef.current || fallData;
 
+        // ── Attempt to capture GPS before posting ────────────────
+        let gpsCoords = {
+            latitude: null,
+            longitude: null,
+            gpsAccuracy: null,
+            gpsCapturedAt: null,
+            locationSource: "",
+        };
+
+        const tracked = getLatestTrackedLocation();
+        if (tracked && typeof tracked.latitude === "number" && typeof tracked.longitude === "number") {
+            gpsCoords = {
+                latitude: tracked.latitude,
+                longitude: tracked.longitude,
+                gpsAccuracy: tracked.accuracyMeters,
+                gpsCapturedAt: tracked.timestamp,
+                locationSource: tracked.source || "browser-geolocation",
+            };
+        } else {
+            const quickFix = await requestSingleLocationFix({ timeout: 4500 });
+            if (quickFix.ok && quickFix.location) {
+                gpsCoords = {
+                    latitude: quickFix.location.latitude,
+                    longitude: quickFix.location.longitude,
+                    gpsAccuracy: quickFix.location.accuracyMeters,
+                    gpsCapturedAt: quickFix.location.timestamp,
+                    locationSource: quickFix.location.source || "browser-geolocation",
+                };
+            }
+        }
+
+        const isSimulatedEvent = Boolean(fd?.isSimulated);
+
         try {
             const response = await api.post("/emergency", {
                 bandId: BAND_ID,
@@ -412,6 +455,8 @@ export default function EmergencyOverlay() {
                 gyroMagnitude: fd?.gyroMagnitude || null,
                 tilt: fd?.tilt || null,
                 fallEventConfidence: fd?.fallEventConfidence || null,
+                isSimulated: isSimulatedEvent,
+                ...gpsCoords,
             });
 
             const data = response.data?.data;
@@ -427,31 +472,44 @@ export default function EmergencyOverlay() {
             updatePhase("CALLING");
             setDeclaring(false);
 
-            // Initiate actual call via tel: (real mechanism on mobile/laptop)
             const contactPhone = data?.emergencyContact || data?.patient?.emergencyContact;
-            if (contactPhone) {
-                setTimeout(() => {
-                    window.open(`tel:${contactPhone}`, "_self");
-                }, 1500);
+            const isMocked = Boolean(data?.smsMocked || isSimulatedEvent);
 
-                // Call timer
+            if (contactPhone && !isMocked) {
                 setCallSeconds(0);
                 callTimerRef.current = setInterval(() => {
                     setCallSeconds((prev) => prev + 1);
                 }, 1000);
 
-                // After 5s, transition to ACTIVE
-                setTimeout(() => {
-                    if (phaseRef.current === "CALLING") {
+                if (typeof Capacitor !== "undefined" && Capacitor.isNativePlatform()) {
+                    try {
+                        const { CallNumber } = await import("@droponio/capacitor-call-number");
+                        await CallNumber.call({
+                            number: contactPhone,
+                            bypassAppChooser: false,
+                        });
                         setCallStatus("initiated");
                         updatePhase("ACTIVE");
+                    } catch (nativeCallErr) {
+                        console.warn("Native CallNumber request failed:", nativeCallErr);
+                        setCallStatus("failed");
+                        setDeclareError(
+                            "Native SIM call request failed (CALL_PHONE permission may be missing). Use the Call button below."
+                        );
+                        updatePhase("ACTIVE");
                     }
-                }, 5000);
-            } else {
-                // No contact — go active anyway
-                setTimeout(() => {
+                } else {
+                    // Browsers cannot silent-dial a SIM; show explicit tel:/sms: controls instead of popup spam
+                    setCallStatus("not_initiated");
                     updatePhase("ACTIVE");
-                }, 2000);
+                }
+            } else if (isMocked) {
+                setCallStatus("not_initiated");
+                updatePhase("ACTIVE");
+            } else {
+                setCallStatus("failed");
+                setDeclareError("No emergency contact specified on patient profile.");
+                updatePhase("ACTIVE");
             }
 
         } catch (err) {
@@ -840,7 +898,7 @@ export default function EmergencyOverlay() {
                             </p>
                             <p style={styles.subtext}>
                                 {isActive
-                                    ? "Your emergency contact has been notified and a call has been placed."
+                                    ? "Your emergency contact has been notified and a call request has been sent."
                                     : declaring
                                         ? "Processing your emergency..."
                                         : "We are notifying your emergency contact."}
@@ -909,13 +967,19 @@ export default function EmergencyOverlay() {
                                     label="Emergency event recorded"
                                 />
                                 <StatusCheck
-                                    done={smsStatus === "accepted" || smsStatus === "delivered"}
+                                    done={
+                                        smsStatus === "accepted" ||
+                                        smsStatus === "delivered" ||
+                                        smsStatus === "mocked"
+                                    }
                                     failed={smsStatus === "failed"}
                                     loading={declaring && smsStatus === "not_sent"}
                                     label={
-                                        smsStatus === "failed"
-                                            ? "SMS failed — please call manually"
-                                            : "Emergency contact notified by SMS"
+                                        smsStatus === "mocked"
+                                            ? "SMS logged in test/mock mode (no live SMS sent)"
+                                            : smsStatus === "failed"
+                                              ? "Server SMS failed — use Call/SMS fallback below"
+                                              : "Emergency contact notified by SMS (with location)"
                                     }
                                 />
 
@@ -928,7 +992,7 @@ export default function EmergencyOverlay() {
                                                     <PhoneIcon />
                                                 </div>
                                                 <div style={{ textAlign: "center" }}>
-                                                    <p style={{ color: "#374151", fontWeight: 600, fontSize: 13 }}>Calling...</p>
+                                                    <p style={{ color: "#374151", fontWeight: 600, fontSize: 13 }}>Preparing Contact...</p>
                                                     <p style={{ color: "#111827", fontWeight: 700, fontSize: 15, marginTop: 4 }}>
                                                         Emergency Contact
                                                     </p>
@@ -945,8 +1009,61 @@ export default function EmergencyOverlay() {
                                         )}
                                         {isActive && (
                                             <>
-                                                <StatusCheck done label="SMS sent to emergency contact" />
-                                                <StatusCheck done label="Call placed to emergency contact" />
+                                                <StatusCheck
+                                                    done={callStatus === "initiated" || callStatus === "answered"}
+                                                    failed={callStatus === "failed"}
+                                                    label={
+                                                        callStatus === "initiated" || callStatus === "answered"
+                                                            ? "Native SIM call initiated"
+                                                            : "Manual SIM Call / SMS options ready below"
+                                                    }
+                                                />
+                                                {eContact && (
+                                                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, marginBottom: 8 }}>
+                                                        <a
+                                                            href={buildTelHref(eContact)}
+                                                            style={{
+                                                                display: "inline-flex",
+                                                                alignItems: "center",
+                                                                gap: 6,
+                                                                padding: "8px 12px",
+                                                                borderRadius: 8,
+                                                                background: "#12384A",
+                                                                color: "#FFFFFF",
+                                                                fontSize: 12,
+                                                                fontWeight: 700,
+                                                                textDecoration: "none",
+                                                                cursor: "pointer",
+                                                            }}
+                                                        >
+                                                            Call {eContact}
+                                                        </a>
+                                                        {getCommunicationEnvironment().canOpenSmsComposerLink && (
+                                                            <a
+                                                                href={buildSmsHref(
+                                                                    eContact,
+                                                                    emergencyEvent?.message || "MEDJARVIS EMERGENCY: Please check immediately."
+                                                                )}
+                                                                style={{
+                                                                    display: "inline-flex",
+                                                                    alignItems: "center",
+                                                                    gap: 6,
+                                                                    padding: "8px 12px",
+                                                                    borderRadius: 8,
+                                                                    background: "#FFFFFF",
+                                                                    color: "#12384A",
+                                                                    border: "1px solid #CBD5E1",
+                                                                    fontSize: 12,
+                                                                    fontWeight: 700,
+                                                                    textDecoration: "none",
+                                                                    cursor: "pointer",
+                                                                }}
+                                                            >
+                                                                Device SMS Fallback
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                )}
                                                 <div style={styles.infoBox}>
                                                     <InfoIcon color="#1D4ED8" />
                                                     <div>

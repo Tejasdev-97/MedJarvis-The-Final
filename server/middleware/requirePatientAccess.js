@@ -1,6 +1,11 @@
 import AccessGrant from "../models/AccessGrant.js";
 import Profile from "../models/Profile.js";
 import createAuditLog from "../utils/createAuditLog.js";
+import {
+    getActiveEmergencyPolicy,
+    isScopeAllowedForEmergencyGrant,
+    handleExpiredEmergencyGrant,
+} from "../services/emergencyPolicyService.js";
 
 // ============================================================
 // PATIENT ACCESS MIDDLEWARE
@@ -33,6 +38,7 @@ import createAuditLog from "../utils/createAuditLog.js";
 const requirePatientAccess = ({
     scope = null,
     allowSelf = true,
+    allowEmergency = true,
     idParam = "patientId",
     audit = true,
 } = {}) => {
@@ -41,6 +47,7 @@ const requirePatientAccess = ({
             const patientId =
                 req.params[idParam] ||
                 req.body?.patientId ||
+                req.body?.patient ||
                 req.query?.patientId;
 
             if (!patientId) {
@@ -66,6 +73,7 @@ const requirePatientAccess = ({
                 ) {
                     req.accessType = "SELF";
                     req.accessGrant = null;
+                    req.accessScopes = ["ALL"];
                     return next();
                 }
 
@@ -87,6 +95,7 @@ const requirePatientAccess = ({
             if (requesterRole === "Super Admin") {
                 req.accessType = "SUPER_ADMIN";
                 req.accessGrant = null;
+                req.accessScopes = ["ALL"];
 
                 if (audit) {
                     await createAuditLog({
@@ -105,44 +114,8 @@ const requirePatientAccess = ({
                 return next();
             }
 
-            // ── 3. Emergency break-glass ───────────────────────
-            // For Ambulance Staff with an active emergency grant
-            const emergencyGrant = await AccessGrant.findOne({
-                patient: patientId,
-                provider: requesterId,
-                status: "EMERGENCY",
-                isEmergency: true,
-            })
-                .sort({ requestedAt: -1 })
-                .lean();
-
-            if (emergencyGrant) {
-                req.accessType = "EMERGENCY";
-                req.accessGrant = emergencyGrant;
-
-                if (audit) {
-                    await createAuditLog({
-                        user: accountId,
-                        patient: patientId,
-                        action: `EMERGENCY_ACCESS [${scope || "EMERGENCY_BASIC"}]`,
-                        profile: requesterId,
-                        role: requesterRole,
-                        actionCategory: "EMERGENCY_ACCESS",
-                        accessGrantId: emergencyGrant._id,
-                        isEmergency: true,
-                        emergencyReason: emergencyGrant.emergencyReason || "",
-                        dataCategories: ["EMERGENCY_BASIC"],
-                        result: "SUCCESS",
-                        ipAddress: req.ip || "",
-                    });
-                }
-
-                return next();
-            }
-
-            // ── 4. Active AccessGrant check ───────────────────
+            // ── 3. Active AccessGrant check (Normal consent takes priority) ──
             const now = new Date();
-
             const grant = await AccessGrant.findOne({
                 patient: patientId,
                 provider: requesterId,
@@ -155,70 +128,203 @@ const requirePatientAccess = ({
                 .sort({ grantedAt: -1 })
                 .lean();
 
-            if (!grant) {
+            const hasValidNormalScope =
+                grant &&
+                (!scope ||
+                    grant.scopes.includes("ALL") ||
+                    grant.scopes.includes(scope));
+
+            if (hasValidNormalScope) {
+                req.accessType = "GRANTED";
+                req.accessGrant = grant;
+                req.accessScopes = grant.scopes || [];
+
+                if (audit) {
+                    await createAuditLog({
+                        user: accountId,
+                        patient: patientId,
+                        action: `GRANTED_ACCESS [${scope || "GENERAL"}]`,
+                        profile: requesterId,
+                        role: requesterRole,
+                        facility: grant.facility || "",
+                        actionCategory: _scopeToCategory(scope),
+                        accessGrantId: grant._id,
+                        consentMethod: grant.consentMethod || "",
+                        purpose: grant.purpose || "",
+                        dataCategories: scope ? [scope] : grant.scopes,
+                        result: "SUCCESS",
+                        ipAddress: req.ip || "",
+                    });
+                }
+
+                return next();
+            }
+
+            // ── 4. Emergency break-glass check ──────────────────
+            const emergencyGrant = await AccessGrant.findOne({
+                patient: patientId,
+                provider: requesterId,
+                status: "EMERGENCY",
+                isEmergency: true,
+            })
+                .sort({ requestedAt: -1 })
+                .lean();
+
+            if (emergencyGrant) {
+                if (
+                    emergencyGrant.expiresAt &&
+                    new Date(emergencyGrant.expiresAt) <= now
+                ) {
+                    await handleExpiredEmergencyGrant(emergencyGrant, {
+                        accountId,
+                        profileId: requesterId,
+                        role: requesterRole,
+                        ip: req.ip || "",
+                    });
+
+                    return res.status(403).json({
+                        success: false,
+                        code: "EMERGENCY_EXPIRED",
+                        message:
+                            "Emergency break-glass access has expired. Request normal consent from the patient.",
+                    });
+                }
+
+                if (!allowEmergency) {
+                    await _denyAndLog({
+                        req,
+                        patientId,
+                        reason: "Emergency break-glass access is read-only and cannot modify clinical records.",
+                        audit,
+                        grantId: emergencyGrant._id,
+                    });
+
+                    return res.status(403).json({
+                        success: false,
+                        code: "EMERGENCY_READ_ONLY",
+                        message:
+                            "Emergency break-glass access does not permit creating or modifying clinical records.",
+                    });
+                }
+
+                const policy = await getActiveEmergencyPolicy();
+                if (!policy?.enabled) {
+                    await _denyAndLog({
+                        req,
+                        patientId,
+                        reason: "Emergency break-glass feature is currently disabled by Super Admin.",
+                        audit,
+                        grantId: emergencyGrant._id,
+                    });
+
+                    return res.status(403).json({
+                        success: false,
+                        code: "EMERGENCY_DISABLED",
+                        message:
+                            "Emergency break-glass access is disabled by Super Admin.",
+                    });
+                }
+
+                if (
+                    !Array.isArray(policy.allowedRoles) ||
+                    !policy.allowedRoles.includes(requesterRole)
+                ) {
+                    await _denyAndLog({
+                        req,
+                        patientId,
+                        reason: `Role "${requesterRole}" is not authorised for emergency access under current policy.`,
+                        audit,
+                        grantId: emergencyGrant._id,
+                    });
+
+                    return res.status(403).json({
+                        success: false,
+                        code: "EMERGENCY_ROLE_DENIED",
+                        message:
+                            "Your role is not authorised for emergency break-glass access.",
+                    });
+                }
+
+                if (!isScopeAllowedForEmergencyGrant(emergencyGrant, scope)) {
+                    await _denyAndLog({
+                        req,
+                        patientId,
+                        reason: `Emergency policy excludes category for scope: ${scope}`,
+                        audit,
+                        grantId: emergencyGrant._id,
+                    });
+
+                    return res.status(403).json({
+                        success: false,
+                        code: "SCOPE_DENIED",
+                        message:
+                            `Access denied. Super Admin emergency policy does not permit "${scope}" data.`,
+                    });
+                }
+
+                req.accessType = "EMERGENCY";
+                req.accessGrant = emergencyGrant;
+                req.accessScopes = emergencyGrant.scopes || ["EMERGENCY_BASIC"];
+                req.emergencyCategories = emergencyGrant.emergencyCategories || [];
+                req.emergencyPolicy = policy;
+
+                if (audit) {
+                    await createAuditLog({
+                        user: accountId,
+                        patient: patientId,
+                        action: `EMERGENCY_ACCESS [${scope || "EMERGENCY_BASIC"}]`,
+                        profile: requesterId,
+                        role: requesterRole,
+                        actionCategory: "EMERGENCY_ACCESS",
+                        accessGrantId: emergencyGrant._id,
+                        consentMethod: emergencyGrant.consentMethod || "EMERGENCY_BREAK_GLASS",
+                        isEmergency: true,
+                        emergencyReason: emergencyGrant.emergencyReason || "",
+                        dataCategories:
+                            req.emergencyCategories.length > 0
+                                ? req.emergencyCategories
+                                : req.accessScopes,
+                        result: "SUCCESS",
+                        ipAddress: req.ip || "",
+                    });
+                }
+
+                return next();
+            }
+
+            // ── 5. Normal grant exists but lacked requested scope ──
+            if (grant && scope) {
                 await _denyAndLog({
                     req,
                     patientId,
-                    reason: "No active access grant found.",
+                    reason: `Grant does not include scope: ${scope}`,
                     audit,
+                    grantId: grant._id,
                 });
 
                 return res.status(403).json({
                     success: false,
                     message:
-                        "Access denied. You do not have an active consent grant for this patient. " +
-                        "Request access or ask the patient to grant consent.",
-                    code: "NO_ACTIVE_GRANT",
+                        `Access denied. Your patient's consent does not include "${scope}" data.`,
+                    code: "SCOPE_DENIED",
                 });
             }
 
-            // ── Scope check ───────────────────────────────────
-            if (scope) {
-                const hasScope =
-                    grant.scopes.includes("ALL") ||
-                    grant.scopes.includes(scope);
+            // ── 6. No active grant at all ───────────────────────
+            await _denyAndLog({
+                req,
+                patientId,
+                reason: "No active access grant found.",
+                audit,
+            });
 
-                if (!hasScope) {
-                    await _denyAndLog({
-                        req,
-                        patientId,
-                        reason: `Grant does not include scope: ${scope}`,
-                        audit,
-                        grantId: grant._id,
-                    });
-
-                    return res.status(403).json({
-                        success: false,
-                        message:
-                            `Access denied. Your patient's consent does not include "${scope}" data.`,
-                        code: "SCOPE_DENIED",
-                    });
-                }
-            }
-
-            // ── Grant is valid ────────────────────────────────
-            req.accessType = "GRANTED";
-            req.accessGrant = grant;
-
-            if (audit) {
-                await createAuditLog({
-                    user: accountId,
-                    patient: patientId,
-                    action: `GRANTED_ACCESS [${scope || "GENERAL"}]`,
-                    profile: requesterId,
-                    role: requesterRole,
-                    facility: grant.facility || "",
-                    actionCategory: _scopeToCategory(scope),
-                    accessGrantId: grant._id,
-                    consentMethod: grant.consentMethod || "",
-                    purpose: grant.purpose || "",
-                    dataCategories: scope ? [scope] : grant.scopes,
-                    result: "SUCCESS",
-                    ipAddress: req.ip || "",
-                });
-            }
-
-            return next();
+            return res.status(403).json({
+                success: false,
+                message:
+                    "Access denied. You do not have an active consent grant for this patient. " +
+                    "Request access or ask the patient to grant consent.",
+                code: "NO_ACTIVE_GRANT",
+            });
         } catch (error) {
             console.error("requirePatientAccess error:", error.message);
 

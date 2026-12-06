@@ -2,15 +2,19 @@ import { useState } from "react";
 import { CheckCircle, UserPlus, Loader2 } from "lucide-react";
 import api from "../services/api";
 import FormInput from "../components/forms/FormInput";
+import { parseAndValidateDOB, calculateAge } from "../utils/dateUtils";
+import { normalizePhone } from "../utils/patientValidationUtils";
 
 const initialForm = {
     phone: "",
     firstName: "",
     lastName: "",
-    age: "",
+    dateOfBirth: "",
     gender: "",
     bloodGroup: "",
     village: "",
+    address: "",
+    emergencyContact: "",
 };
 
 export default function RegisterPatientPage() {
@@ -32,18 +36,59 @@ export default function RegisterPatientPage() {
         setError("");
         setSuccess("");
 
+        // Frontend validation — matches backend required fields
         if (!form.firstName.trim()) {
             setError("First name is required.");
             return;
         }
 
-        if (!form.phone.trim()) {
-            setError("Phone number is required.");
+        if (!form.lastName.trim()) {
+            setError("Last name is required.");
+            return;
+        }
+
+        const phoneNorm = normalizePhone(form.phone);
+        if (!phoneNorm.isValid) {
+            setError(phoneNorm.error || "A valid 10-digit phone number is required.");
+            return;
+        }
+
+        const dobVal = parseAndValidateDOB(form.dateOfBirth);
+        if (!dobVal.isValid) {
+            setError(dobVal.error || "A valid Date of Birth (DD/MM/YYYY) is required.");
+            return;
+        }
+
+        if (!form.gender) {
+            setError("Gender is required.");
+            return;
+        }
+
+        if (!form.bloodGroup) {
+            setError("Blood group is required.");
+            return;
+        }
+
+        const emergencyNorm = normalizePhone(form.emergencyContact);
+        if (!emergencyNorm.isValid) {
+            setError(`Emergency contact: ${emergencyNorm.error || "A valid 10-digit phone number is required."}`);
+            return;
+        }
+
+        if (!form.village.trim()) {
+            setError("Village is required.");
+            return;
+        }
+
+        if (!form.address.trim()) {
+            setError("Address is required.");
             return;
         }
 
         try {
             setLoading(true);
+
+            const calculatedAge = calculateAge(dobVal.date);
 
             const res = await api.post(
                 "/patients",
@@ -51,8 +96,12 @@ export default function RegisterPatientPage() {
                     ...form,
                     firstName: form.firstName.trim(),
                     lastName: form.lastName.trim(),
-                    phone: form.phone.trim(),
+                    phone: phoneNorm.normalized,
                     village: form.village.trim(),
+                    address: form.address.trim(),
+                    emergencyContact: emergencyNorm.normalized,
+                    dateOfBirth: dobVal.isoString,
+                    age: calculatedAge,
                 }
             );
 
@@ -77,6 +126,14 @@ export default function RegisterPatientPage() {
         }
     }
 
+    // Helper: required field label
+    const req = (label) => (
+        <span>
+            {label}{" "}
+            <span className="text-red-500 font-bold" aria-label="required">*</span>
+        </span>
+    );
+
     return (
         <div className="max-w-4xl mx-auto">
 
@@ -95,7 +152,9 @@ export default function RegisterPatientPage() {
                         </h1>
 
                         <p className="text-[#4A4A4A] dark:text-slate-400 mt-1">
-                            Create a new MedJarvis patient profile.
+                            Create a new MedJarvis patient profile.{" "}
+                            <span className="text-red-500 font-semibold">*</span>{" "}
+                            <span className="text-sm">Required fields</span>
                         </p>
                     </div>
                 </div>
@@ -125,7 +184,7 @@ export default function RegisterPatientPage() {
                 <div className="grid md:grid-cols-2 gap-5">
 
                     <FormInput
-                        label="First Name"
+                        label={req("First Name")}
                         value={form.firstName}
                         onChange={(e) =>
                             updateField(
@@ -136,7 +195,7 @@ export default function RegisterPatientPage() {
                     />
 
                     <FormInput
-                        label="Last Name"
+                        label={req("Last Name")}
                         value={form.lastName}
                         onChange={(e) =>
                             updateField(
@@ -147,7 +206,7 @@ export default function RegisterPatientPage() {
                     />
 
                     <FormInput
-                        label="Phone Number"
+                        label={req("Phone Number")}
                         value={form.phone}
                         onChange={(e) =>
                             updateField(
@@ -157,41 +216,79 @@ export default function RegisterPatientPage() {
                         }
                     />
 
+                    {/* Date of Birth — required */}
+                    <div>
+                        <label className="block mb-2 font-medium text-slate-700 dark:text-slate-200">
+                            {req("Date of Birth")}
+                        </label>
+                        <input
+                            type="date"
+                            max={new Date().toISOString().split("T")[0]}
+                            value={form.dateOfBirth}
+                            onChange={(e) =>
+                                updateField(
+                                    "dateOfBirth",
+                                    e.target.value
+                                )
+                            }
+                            className="border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl w-full p-3 focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                        />
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Display format: DD/MM/YYYY {form.dateOfBirth && parseAndValidateDOB(form.dateOfBirth).formatted ? `(${parseAndValidateDOB(form.dateOfBirth).formatted}) • Calculated Age: ${calculateAge(form.dateOfBirth) !== null ? `${calculateAge(form.dateOfBirth)} yrs` : "Invalid date"}` : ""}
+                        </p>
+                    </div>
+
+                    {/* Gender — required, use select */}
+                    <div>
+                        <label className="block mb-2 font-medium text-slate-700 dark:text-slate-200">
+                            {req("Gender")}
+                        </label>
+                        <select
+                            value={form.gender}
+                            onChange={(e) =>
+                                updateField("gender", e.target.value)
+                            }
+                            className="border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl w-full p-3 focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                        >
+                            <option value="">Select gender</option>
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+
+                    {/* Blood Group — required, use select */}
+                    <div>
+                        <label className="block mb-2 font-medium text-slate-700 dark:text-slate-200">
+                            {req("Blood Group")}
+                        </label>
+                        <select
+                            value={form.bloodGroup}
+                            onChange={(e) =>
+                                updateField("bloodGroup", e.target.value)
+                            }
+                            className="border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl w-full p-3 focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                        >
+                            <option value="">Select blood group</option>
+                            {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map(g => (
+                                <option key={g} value={g}>{g}</option>
+                            ))}
+                        </select>
+                    </div>
+
                     <FormInput
-                        label="Age"
-                        value={form.age}
+                        label={req("Emergency Contact")}
+                        value={form.emergencyContact}
                         onChange={(e) =>
                             updateField(
-                                "age",
+                                "emergencyContact",
                                 e.target.value
                             )
                         }
                     />
 
                     <FormInput
-                        label="Gender"
-                        value={form.gender}
-                        onChange={(e) =>
-                            updateField(
-                                "gender",
-                                e.target.value
-                            )
-                        }
-                    />
-
-                    <FormInput
-                        label="Blood Group"
-                        value={form.bloodGroup}
-                        onChange={(e) =>
-                            updateField(
-                                "bloodGroup",
-                                e.target.value
-                            )
-                        }
-                    />
-
-                    <FormInput
-                        label="Village"
+                        label={req("Village")}
                         value={form.village}
                         onChange={(e) =>
                             updateField(
@@ -201,6 +298,20 @@ export default function RegisterPatientPage() {
                         }
                     />
 
+                </div>
+
+                {/* Address — full width, required */}
+                <div className="mt-5">
+                    <label className="block mb-2 font-medium text-slate-700 dark:text-slate-200">
+                        {req("Address")}
+                    </label>
+                    <textarea
+                        value={form.address}
+                        onChange={(e) => updateField("address", e.target.value)}
+                        rows={3}
+                        className="border border-[#E8E0D5] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl w-full p-3 focus:outline-none focus:ring-2 focus:ring-[#2D6A4F] resize-none"
+                        placeholder="Full residential address"
+                    />
                 </div>
 
                 <div className="mt-8 flex justify-end">

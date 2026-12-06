@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
 import {
     Activity,
     AlertTriangle,
@@ -92,6 +93,7 @@ const SOURCE_LABEL = {
 
 export default function MedicalHistoryPage() {
 
+    const { patientId: urlPatientId } = useParams();
     const [timeline, setTimeline] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
@@ -102,6 +104,7 @@ export default function MedicalHistoryPage() {
     );
 
     const patientId = useMemo(() => {
+        if (urlPatientId) return urlPatientId;
         if (
             profile?.patient &&
             typeof profile.patient === "object"
@@ -110,7 +113,7 @@ export default function MedicalHistoryPage() {
         }
         return profile?.patient || null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [urlPatientId]);
 
 
     useEffect(() => {

@@ -111,26 +111,61 @@ export const getFullPatientHistory = async (req, res) => {
             });
         }
 
-        // ── Fetch all four sources in parallel ──
+        // ── Determine permitted sub-sources based on granted scopes ──
+        const grantedScopes = req.accessScopes || req.accessGrant?.scopes || [];
+        const emergencyCats =
+            req.accessType === "EMERGENCY"
+                ? req.emergencyCategories || req.accessGrant?.emergencyCategories || []
+                : [];
+        const hasFineEmergencyCats =
+            req.accessType === "EMERGENCY" && emergencyCats.length > 0;
 
+        const allowAllSources =
+            req.accessType === "SELF" ||
+            req.accessType === "SUPER_ADMIN" ||
+            (req.accessType !== "EMERGENCY" && grantedScopes.includes("ALL"));
+
+        const canIncludeTimeline = hasFineEmergencyCats
+            ? emergencyCats.includes("RECENT_HISTORY")
+            : true;
+        const canIncludePrescriptions = hasFineEmergencyCats
+            ? emergencyCats.includes("CURRENT_MEDICATIONS")
+            : allowAllSources || grantedScopes.includes("PRESCRIPTIONS");
+        const canIncludeVisits = hasFineEmergencyCats
+            ? emergencyCats.includes("RECENT_HISTORY")
+            : allowAllSources || grantedScopes.includes("VISIT_NOTES");
+        const canIncludeEmergencies = hasFineEmergencyCats
+            ? emergencyCats.includes("RECENT_HISTORY") || emergencyCats.includes("MEDICAL_CONDITIONS")
+            : allowAllSources ||
+              grantedScopes.includes("MEDICAL_HISTORY") ||
+              grantedScopes.includes("EMERGENCY_BASIC");
+
+        // ── Fetch only authorized sources in parallel ──
         const [timelineEvents, prescriptions, visits, emergencies] =
             await Promise.all([
+                canIncludeTimeline
+                    ? MedicalTimeline.find({ patient: patientId })
+                        .populate("createdBy", "displayName role")
+                        .lean()
+                    : Promise.resolve([]),
 
-                MedicalTimeline.find({ patient: patientId })
-                    .populate("createdBy", "displayName role")
-                    .lean(),
+                canIncludePrescriptions
+                    ? Prescription.find({ patient: patientId })
+                        .populate("doctor", "displayName role")
+                        .lean()
+                    : Promise.resolve([]),
 
-                Prescription.find({ patient: patientId })
-                    .populate("doctor", "displayName role")
-                    .lean(),
+                canIncludeVisits
+                    ? DoctorVisit.find({ patient: patientId })
+                        .populate("doctor", "displayName role")
+                        .lean()
+                    : Promise.resolve([]),
 
-                DoctorVisit.find({ patient: patientId })
-                    .populate("doctor", "displayName role")
-                    .lean(),
-
-                EmergencyEvent.find({ patient: patientId })
-                    .lean()
-                    .catch(() => []), // graceful: some patients may have no emergencies
+                canIncludeEmergencies
+                    ? EmergencyEvent.find({ patient: patientId })
+                        .lean()
+                        .catch(() => [])
+                    : Promise.resolve([]),
             ]);
 
         // ── Normalise each source into a common shape ──

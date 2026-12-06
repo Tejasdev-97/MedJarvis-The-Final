@@ -24,6 +24,7 @@ const profileSchema = new mongoose.Schema(
         displayName: {
             type: String,
             required: true,
+            trim: true,
         },
 
         patient: {
@@ -35,11 +36,19 @@ const profileSchema = new mongoose.Schema(
         employeeId: {
             type: String,
             default: "",
+            trim: true,
         },
 
         hospital: {
             type: String,
             default: "",
+            trim: true,
+        },
+
+        hospitalRef: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Hospital",
+            default: null,
         },
 
         photo: {
@@ -57,9 +66,29 @@ const profileSchema = new mongoose.Schema(
             enum: ["Active", "Inactive"],
             default: "Active",
         },
+
+        // Per-profile notification persistence (Super Admin notifications)
+        dismissedNotificationIds: {
+            type: [String],
+            default: [],
+        },
+
+        readNotificationIds: {
+            type: [String],
+            default: [],
+        },
     },
     {
         timestamps: true,
+    }
+);
+
+// Compound index to enforce unique profile per account + role + hospitalRef
+profileSchema.index(
+    { account: 1, role: 1, hospitalRef: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { hospitalRef: { $type: "objectId" } },
     }
 );
 

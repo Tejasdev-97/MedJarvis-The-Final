@@ -21,10 +21,12 @@ router.post(
     "/",
     protect,
     authorizeRoles(
+        "Super Admin",
         "Doctor",
         "Health Worker",
         "Hospital Manager"
     ),
+    requirePatientAccess({ scope: "VISIT_NOTES", allowEmergency: false }),
     addTimelineEvent
 );
 

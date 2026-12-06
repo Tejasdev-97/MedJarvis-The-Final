@@ -72,6 +72,27 @@ const accessGrantSchema = new mongoose.Schema(
             required: true,
         },
 
+        // ── Data scope provider originally requested ─────────
+        // Stored for auditability when the patient narrows scopes
+        // during approval. Optional for backward compatibility.
+        requestedScopes: {
+            type: [String],
+            enum: [
+                "PROFILE",
+                "MEDICAL_HISTORY",
+                "PRESCRIPTIONS",
+                "VITALS",
+                "VISIT_NOTES",
+                "MONITORING",
+                "ALLERGIES",
+                "EXTERNAL_RECORDS",
+                "AI_SUMMARY",
+                "EMERGENCY_BASIC",
+                "ALL",
+            ],
+            default: undefined,
+        },
+
         // ── Data scope patient chose to share ────────────────
         scopes: {
             type: [String],
@@ -134,6 +155,21 @@ const accessGrantSchema = new mongoose.Schema(
             default: "",
         },
 
+        emergencyCategories: {
+            type: [String],
+            default: undefined,
+        },
+
+        policyVersion: {
+            type: Number,
+            default: null,
+        },
+
+        expiredRecordedAt: {
+            type: Date,
+            default: null,
+        },
+
         // ── Consent PIN reference (for physical card fallback) ─
         consentPinUsed: {
             type: Boolean,
@@ -149,6 +185,20 @@ const accessGrantSchema = new mongoose.Schema(
         requestMessage: {
             type: String,
             default: "",
+        },
+
+        // ── External Records document allowlist ───────────────
+        // Populated during patient approval when EXTERNAL_RECORDS
+        // scope is included.  Only document IDs the patient
+        // explicitly selected are stored here.
+        // An empty array means no documents are accessible,
+        // even if the EXTERNAL_RECORDS scope is listed.
+        // Backward-compatible: existing grants without this field
+        // default to [] (no documents accessible).
+        externalRecordIds: {
+            type: [mongoose.Schema.Types.ObjectId],
+            ref: "ExternalRecord",
+            default: [],
         },
     },
     {

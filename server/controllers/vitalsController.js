@@ -3,6 +3,13 @@ import Patient from "../models/Patient.js";
 import Band from "../models/Band.js";
 import MonitoringSession from "../models/MonitoringSession.js";
 import Profile from "../models/Profile.js";
+import AccessGrant from "../models/AccessGrant.js";
+import DoctorVisit from "../models/DoctorVisit.js";
+import Prescription from "../models/Prescription.js";
+import {
+    validateGpsPayload,
+    classifyLocationStatus,
+} from "../utils/locationUtils.js";
 
 // ============================================================
 // PATIENT ACCESS RESOLUTION
@@ -27,6 +34,59 @@ async function resolveRequestedPatientId(req) {
     }
 
     return String(profile.patient);
+}
+
+// Helper to verify whether a staff user has authorization to monitor a given patient
+async function checkStaffPatientAuthorization(user, targetPatientId, patient) {
+    if (user.role === "Super Admin") {
+        return true;
+    }
+
+    const now = new Date();
+
+    // 1. Check active AccessGrant (ACTIVE or EMERGENCY, non-expired)
+    const grant = await AccessGrant.findOne({
+        patient: targetPatientId,
+        provider: user.profileId,
+        status: { $in: ["ACTIVE", "EMERGENCY"] },
+        $or: [
+            { expiresAt: null },
+            { expiresAt: { $gt: now } },
+        ],
+    }).lean();
+
+    if (grant) {
+        return true;
+    }
+
+    // 2. Check if the staff member registered or imported the patient
+    if (
+        (patient.createdBy && String(patient.createdBy) === String(user.profileId)) ||
+        (patient.importedBy && String(patient.importedBy) === String(user.profileId))
+    ) {
+        return true;
+    }
+
+    // 3. Check legitimate clinical care relationship (visits, prescriptions, prior vitals)
+    const [hasVisit, hasRx, hasVital] = await Promise.all([
+        DoctorVisit.exists({ patient: targetPatientId, doctor: user.profileId }),
+        Prescription.exists({ patient: targetPatientId, doctor: user.profileId }),
+        VitalReading.exists({ patient: targetPatientId, recordedByProfile: user.profileId }),
+    ]);
+
+    if (hasVisit || hasRx || hasVital) {
+        return true;
+    }
+
+    // 4. Hospital Manager check for patients within the same hospital
+    if (user.role === "Hospital Manager") {
+        const staffProfile = await Profile.findById(user.profileId).select("hospital").lean();
+        if (staffProfile?.hospital && patient.hospital && String(staffProfile.hospital) === String(patient.hospital)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 export const createVitalReading = async (req, res) => {
@@ -65,6 +125,10 @@ export const createVitalReading = async (req, res) => {
             mode,
             fallDetected,
             ppgWaveform,
+            transport,
+            bleConnected,
+            bleAuthorized,
+            source,
         } = req.body;
 
         if (!bandId) {
@@ -102,6 +166,61 @@ export const createVitalReading = async (req, res) => {
 
         const patient = session.patient;
 
+        // Verify caller is authorized to submit telemetry for this session's patient
+        if (req.user?.role === "Patient") {
+            const requesterProfile = await Profile.findById(req.user.profileId)
+                .select("patient")
+                .lean();
+            if (
+                !requesterProfile?.patient ||
+                String(requesterProfile.patient) !== String(patient._id)
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied. Patients may only submit vitals for themselves.",
+                });
+            }
+        } else if (req.user?.role !== "Super Admin") {
+            const isSessionStarter =
+                session.createdBy &&
+                String(session.createdBy) === String(req.user?.profileId);
+            const isAuthorized =
+                isSessionStarter ||
+                (await checkStaffPatientAuthorization(req.user, patient._id, patient));
+
+            if (!isAuthorized) {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. You are not authorized to ingest vitals for this patient.",
+                });
+            }
+        }
+
+        // Validate that emergency fall triggers originate from the verified ESP32 BLE telemetry path
+        const hasValidDeviceOrigin =
+            source === "ESP32" &&
+            transport === "BLE" &&
+            bleConnected === true &&
+            bleAuthorized === true;
+
+        const BACKEND_FALL_ACCEL_THRESHOLD = 22.0;
+        const MAX_VALID_ACCEL_MS2 = 80.0;
+        const rawAccel = accelMagnitude;
+        const isFiniteAccel = typeof rawAccel === "number" && Number.isFinite(rawAccel);
+
+        if (
+            !hasValidDeviceOrigin &&
+            (fallDetected === true ||
+                (isFiniteAccel && rawAccel >= BACKEND_FALL_ACCEL_THRESHOLD))
+        ) {
+            return res.status(403).json({
+                success: false,
+                message:
+                    "Fall triggers must originate from an authenticated ESP32 BLE telemetry packet.",
+            });
+        }
+
         const vital = await VitalReading.create({
             patient: patient._id,
             band: band._id,
@@ -136,7 +255,7 @@ export const createVitalReading = async (req, res) => {
             validSpO2Windows,
             wifiConnected,
             mode: mode || session.mode,
-            fallDetected: fallDetected === true,
+            fallDetected: hasValidDeviceOrigin && fallDetected === true,
             source: "ESP32",
             recordedByProfile: req.user?.profileId || null,
             recordedByRole: req.user?.role
@@ -263,15 +382,17 @@ export const createVitalReading = async (req, res) => {
             const hardwareFall = fallDetected === true;
 
             // PATH 2 — backend detects high-impact reading directly
-            // Threshold: 22 m/s² (≈ 2.24 g) — matches FALL_IMPACT_ACCEL_THRESHOLD
-            const BACKEND_FALL_ACCEL_THRESHOLD = 22.0;
+            // Threshold: 22 m/s² (≈ 2.24 g), bounded within MPU6050 sanity ceiling (80 m/s²)
+            const validAccelReading =
+                isFiniteAccel &&
+                rawAccel >= 0 &&
+                rawAccel <= MAX_VALID_ACCEL_MS2;
             const backendFall =
-                typeof accelMagnitude === "number" &&
-                isFinite(accelMagnitude) &&
-                accelMagnitude >= BACKEND_FALL_ACCEL_THRESHOLD;
+                validAccelReading &&
+                rawAccel >= BACKEND_FALL_ACCEL_THRESHOLD;
 
             const shouldEmitFall =
-                (hardwareFall || backendFall) && !onCooldown;
+                hasValidDeviceOrigin && (hardwareFall || backendFall) && !onCooldown;
 
             if (shouldEmitFall) {
                 createVitalReading._fallCooldown.set(patientKey, now);
@@ -597,10 +718,12 @@ export const startMonitoring = async (
     req,
     res
 ) => {
+    let claimedBand = null;
     try {
         const {
             bandId,
             mode,
+            patientId: requestedPatientId,
         } = req.body;
 
         if (!bandId) {
@@ -652,12 +775,12 @@ export const startMonitoring = async (
             });
         }
 
-        const profile =
+        const requesterProfile =
             await Profile.findById(
                 req.user.profileId
             );
 
-        if (!profile) {
+        if (!requesterProfile) {
             return res.status(404).json({
                 success: false,
                 message:
@@ -665,17 +788,47 @@ export const startMonitoring = async (
             });
         }
 
-        if (!profile.patient) {
-            return res.status(400).json({
-                success: false,
-                message:
-                    "This profile is not linked to a patient",
-            });
+        let targetPatientId = requestedPatientId;
+
+        if (req.user.role === "Patient") {
+            if (!requesterProfile.patient) {
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "This profile is not linked to a patient",
+                });
+            }
+
+            if (
+                targetPatientId &&
+                String(targetPatientId) !== String(requesterProfile.patient)
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. Patients may only monitor themselves.",
+                });
+            }
+
+            targetPatientId = requesterProfile.patient;
+        } else {
+            // Staff roles: Doctor, Health Worker, Hospital Manager, Super Admin, Ambulance Staff
+            if (!targetPatientId) {
+                if (requesterProfile.patient) {
+                    targetPatientId = requesterProfile.patient;
+                } else {
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "patientId is required to start monitoring",
+                    });
+                }
+            }
         }
 
         const patient =
             await Patient.findOne({
-                _id: profile.patient,
+                _id: targetPatientId,
                 isDeleted: {
                     $ne: true,
                 },
@@ -689,6 +842,44 @@ export const startMonitoring = async (
             });
         }
 
+        // Verify authorization for staff roles
+        if (req.user.role !== "Patient" && req.user.role !== "Super Admin") {
+            const isAuthorized = await checkStaffPatientAuthorization(
+                req.user,
+                targetPatientId,
+                patient
+            );
+
+            if (!isAuthorized) {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. You do not have permission or an active consent grant to monitor this patient.",
+                });
+            }
+        }
+
+        // Self-heal band status if out of sync from a previous abnormal termination
+        if (!existingSession && band.status === "In Use") {
+            band.status = "Available";
+            await band.save();
+        }
+
+        // Atomic race-safe claim on the Band
+        claimedBand = await Band.findOneAndUpdate(
+            { _id: band._id, status: { $ne: "In Use" } },
+            { $set: { status: "In Use" } },
+            { new: true }
+        );
+
+        if (!claimedBand) {
+            return res.status(409).json({
+                success: false,
+                message:
+                    "This band is currently in use",
+            });
+        }
+
         const session =
             await MonitoringSession.create({
                 band: band._id,
@@ -698,13 +889,8 @@ export const startMonitoring = async (
                 startedAt:
                     new Date(),
                 createdBy:
-                    profile._id,
+                    requesterProfile._id,
             });
-
-        band.status =
-            "In Use";
-
-        await band.save();
 
         return res.status(201).json({
             success: true,
@@ -723,6 +909,27 @@ export const startMonitoring = async (
             },
         });
     } catch (error) {
+        if (claimedBand) {
+            try {
+                await Band.findByIdAndUpdate(claimedBand._id, {
+                    status: "Available",
+                });
+            } catch (cleanupErr) {
+                console.warn(
+                    "Failed to revert band status after session creation error:",
+                    cleanupErr.message
+                );
+            }
+        }
+
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message:
+                    "This band is currently in use",
+            });
+        }
+
         console.error(
             "START MONITORING ERROR:",
             error
@@ -743,6 +950,7 @@ export const stopMonitoring = async (
     try {
         const {
             bandId,
+            patientId,
         } = req.body;
 
         if (!bandId) {
@@ -774,10 +982,33 @@ export const stopMonitoring = async (
             });
 
         if (!session) {
+            if (band.status !== "Available" && band.status !== "Maintenance") {
+                band.status = "Available";
+                await band.save();
+            }
+
             return res.json({
                 success: true,
                 message:
                     "No active monitoring session",
+            });
+        }
+
+        // Verify patient ownership if user is a Patient
+        if (req.user?.role === "Patient") {
+            const profile = await Profile.findById(req.user.profileId).select("patient").lean();
+            if (profile?.patient && String(session.patient) !== String(profile.patient)) {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. You cannot stop another patient's session.",
+                });
+            }
+        } else if (patientId && String(session.patient) !== String(patientId)) {
+            return res.status(409).json({
+                success: false,
+                message:
+                    "Active session does not belong to the specified patient",
             });
         }
 
@@ -1006,6 +1237,152 @@ export const completeMonitoring = async (
             success: false,
             message:
                 "Unable to complete monitoring",
+        });
+    }
+};
+
+/* ============================================================
+   UPDATE ACTIVE MONITORING SESSION GPS LOCATION
+   POST /api/vitals/location
+============================================================ */
+export const updateMonitoringLocation = async (req, res) => {
+    try {
+        const requesterProfile = await Profile.findById(req.user.profileId).lean();
+        if (!requesterProfile) {
+            return res.status(404).json({
+                success: false,
+                message: "Profile not found",
+            });
+        }
+
+        let targetPatientId = req.body?.patientId || null;
+
+        if (req.user.role === "Patient") {
+            if (!requesterProfile.patient) {
+                return res.status(400).json({
+                    success: false,
+                    message: "This profile is not linked to a patient",
+                });
+            }
+
+            if (
+                targetPatientId &&
+                String(targetPatientId) !== String(requesterProfile.patient)
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied. Patients may only update their own location.",
+                });
+            }
+
+            targetPatientId = requesterProfile.patient;
+        } else {
+            if (!targetPatientId) {
+                if (requesterProfile.patient) {
+                    targetPatientId = requesterProfile.patient;
+                } else {
+                    return res.status(400).json({
+                        success: false,
+                        message: "patientId is required to update monitoring location",
+                    });
+                }
+            }
+        }
+
+        const patient = await Patient.findOne({
+            _id: targetPatientId,
+            isDeleted: { $ne: true },
+        })
+            .select("_id hospital createdBy importedBy")
+            .lean();
+
+        if (!patient) {
+            return res.status(404).json({
+                success: false,
+                message: "Patient not found",
+            });
+        }
+
+        if (req.user.role !== "Patient" && req.user.role !== "Super Admin") {
+            const isAuthorized = await checkStaffPatientAuthorization(
+                req.user,
+                targetPatientId,
+                patient
+            );
+            if (!isAuthorized) {
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. You do not have permission to update location for this patient.",
+                });
+            }
+        }
+
+        const parsed = validateGpsPayload(req.body || {});
+        if (!parsed.valid) {
+            return res.status(400).json({
+                success: false,
+                message: parsed.reason,
+            });
+        }
+
+        const locationStatus = classifyLocationStatus({
+            latitude: parsed.latitude,
+            longitude: parsed.longitude,
+            accuracyMeters: parsed.accuracyMeters,
+            capturedAt: parsed.capturedAt,
+        });
+
+        const sessionQuery = {
+            patient: targetPatientId,
+            status: "active",
+        };
+
+        if (req.body?.bandId) {
+            const band = await Band.findOne({
+                bandId: String(req.body.bandId).trim().toUpperCase(),
+            })
+                .select("_id")
+                .lean();
+            if (band) {
+                sessionQuery.band = band._id;
+            }
+        }
+
+        const session = await MonitoringSession.findOne(sessionQuery).sort({
+            startedAt: -1,
+        });
+
+        const locationPayload = {
+            latitude: parsed.latitude,
+            longitude: parsed.longitude,
+            accuracyMeters: parsed.accuracyMeters,
+            capturedAt: parsed.capturedAt,
+            source: parsed.source,
+            locationStatus,
+        };
+
+        if (session) {
+            session.lastLocation = locationPayload;
+            await session.save();
+        }
+
+        return res.json({
+            success: true,
+            message: session
+                ? "Monitoring location updated"
+                : "Location validated (no active monitoring session found)",
+            data: {
+                hasActiveSession: Boolean(session),
+                sessionId: session?._id || null,
+                lastLocation: locationPayload,
+            },
+        });
+    } catch (error) {
+        console.error("UPDATE MONITORING LOCATION ERROR:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to update monitoring location",
         });
     }
 };

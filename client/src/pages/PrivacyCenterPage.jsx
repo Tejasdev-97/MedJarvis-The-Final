@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
     Shield,
     ShieldCheck,
@@ -28,25 +29,17 @@ import {
     revokeGrant,
     setupConsentPin,
 } from "../services/accessGrantService";
+import {
+    getPatientEmergencyNotifications,
+    acknowledgePatientEmergencyNotification,
+} from "../services/emergencyAccessService";
 import ScanProviderQrModal from "../components/qr/ScanProviderQrModal";
+import SelectExternalDocsModal from "../components/externalRecords/SelectExternalDocsModal";
+import ApproveGrantModal from "../components/privacy/ApproveGrantModal";
+import { SCOPE_LABELS } from "../constants/accessScopes";
 import { Camera } from "lucide-react";
 
-// (Keep helpers & scope labels)
-
 // ── helpers ────────────────────────────────────────────────────
-const SCOPE_LABELS = {
-    PROFILE: "Profile & Demographics",
-    MEDICAL_HISTORY: "Medical History",
-    PRESCRIPTIONS: "Prescriptions",
-    VITALS: "Vital Signs",
-    VISIT_NOTES: "Doctor Visit Notes",
-    MONITORING: "Health Monitoring",
-    ALLERGIES: "Allergies",
-    EXTERNAL_RECORDS: "External Records",
-    AI_SUMMARY: "AI Health Summary",
-    EMERGENCY_BASIC: "Emergency Basic Info",
-    ALL: "All Data",
-};
 
 const STATUS_CONFIG = {
     ACTIVE: {
@@ -158,6 +151,12 @@ function GrantCard({ grant, onApprove, onDeny, onRevoke, loading }) {
                     {grant.requestMessage && (
                         <p><span className="font-medium text-slate-700 dark:text-slate-300">Message:</span> {grant.requestMessage}</p>
                     )}
+                    {grant.requestedScopes?.length > 0 && grant.status === "ACTIVE" && (
+                        <p>
+                            <span className="font-medium text-slate-700 dark:text-slate-300">Originally requested:</span>{" "}
+                            {grant.requestedScopes.map((s) => SCOPE_LABELS[s] || s).join(", ")}
+                        </p>
+                    )}
                     <p><span className="font-medium text-slate-700 dark:text-slate-300">Requested:</span> {formatDate(grant.requestedAt)}</p>
                     {grant.grantedAt && (
                         <p><span className="font-medium text-slate-700 dark:text-slate-300">Granted:</span> {formatDate(grant.grantedAt)}</p>
@@ -176,7 +175,7 @@ function GrantCard({ grant, onApprove, onDeny, onRevoke, loading }) {
             {grant.status === "PENDING" && (
                 <div className="flex gap-2 px-4 pb-4">
                     <button
-                        onClick={() => onApprove(grant._id)}
+                        onClick={() => onApprove(grant)}
                         disabled={loading}
                         className="flex-1 flex items-center justify-center gap-2 py-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-medium transition-all disabled:opacity-60"
                     >
@@ -247,10 +246,13 @@ function LedgerRow({ log }) {
 
 // ── Main Page ──────────────────────────────────────────────────
 export default function PrivacyCenterPage() {
-    const [tab, setTab] = useState("active"); // active | pending | ledger | pin
+    const [searchParams] = useSearchParams();
+    const initialTab = searchParams.get("tab") || "active";
+    const [tab, setTab] = useState(initialTab); // active | pending | ledger | alerts | pin
     const [grants, setGrants] = useState([]);
     const [pending, setPending] = useState([]);
     const [ledger, setLedger] = useState([]);
+    const [emergencyAlerts, setEmergencyAlerts] = useState([]);
     const [ledgerPage, setLedgerPage] = useState(1);
     const [ledgerTotal, setLedgerTotal] = useState(0);
     const [loading, setLoading] = useState(false);
@@ -260,6 +262,8 @@ export default function PrivacyCenterPage() {
     const [copied, setCopied] = useState(false);
     const [toast, setToast] = useState(null);
     const [scanQrOpen, setScanQrOpen] = useState(false);
+    const [approvingGrant, setApprovingGrant] = useState(null);
+    const [pendingDocGrant, setPendingDocGrant] = useState(null);
 
     const showToast = (msg, type = "success") => {
         setToast({ msg, type });
@@ -304,17 +308,91 @@ export default function PrivacyCenterPage() {
         }
     }, []);
 
+    const loadEmergencyAlerts = useCallback(async () => {
+        try {
+            setLoading(true);
+            const res = await getPatientEmergencyNotifications();
+            setEmergencyAlerts(res.data?.data?.notifications || []);
+        } catch {
+            showToast("Failed to load emergency alerts.", "error");
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
     useEffect(() => {
         if (tab === "active") loadGrants();
         else if (tab === "pending") loadPending();
         else if (tab === "ledger") loadLedger(1);
+        else if (tab === "alerts") loadEmergencyAlerts();
     }, [tab]);
 
-    const handleApprove = async (grantId) => {
+    useEffect(() => {
+        getPatientEmergencyNotifications()
+            .then((r) => setEmergencyAlerts(r.data?.data?.notifications || []))
+            .catch(() => {});
+    }, []);
+
+    const handleAcknowledgeAlert = async (alertId) => {
         try {
             setActionLoading(true);
-            await approveGrant(grantId);
+            await acknowledgePatientEmergencyNotification(alertId);
+            setEmergencyAlerts((prev) =>
+                prev.map((a) =>
+                    a._id === alertId
+                        ? { ...a, isRead: true, acknowledgedAt: new Date().toISOString() }
+                        : a
+                )
+            );
+            showToast("Emergency alert acknowledged.");
+        } catch {
+            showToast("Failed to acknowledge alert.", "error");
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    const handleApprove = (grant) => {
+        const g = typeof grant === "object" ? grant : pending.find((p) => p._id === grant);
+        if (!g) return;
+        setApprovingGrant(g);
+    };
+
+    const handleConfirmApproveScopes = async (grant, selectedScopes) => {
+        if (!selectedScopes?.length) {
+            showToast("Select at least one permission to grant access.", "error");
+            return;
+        }
+
+        if (selectedScopes.includes("EXTERNAL_RECORDS")) {
+            setApprovingGrant(null);
+            setPendingDocGrant({
+                ...grant,
+                scopes: selectedScopes,
+            });
+            return;
+        }
+
+        try {
+            setActionLoading(true);
+            await approveGrant(grant._id, { scopes: selectedScopes });
+            showToast("Access granted with your selected permissions.");
+            setApprovingGrant(null);
+            loadPending();
+            loadGrants();
+        } catch (err) {
+            showToast(err.response?.data?.message || "Failed to approve.", "error");
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    const handleConfirmApproveWithDocs = async (grantId, payload) => {
+        try {
+            setActionLoading(true);
+            await approveGrant(grantId, payload);
             showToast("Access granted successfully.");
+            setPendingDocGrant(null);
             loadPending();
             loadGrants();
         } catch (err) {
@@ -329,6 +407,7 @@ export default function PrivacyCenterPage() {
             setActionLoading(true);
             await denyGrant(grantId);
             showToast("Request denied.");
+            setApprovingGrant(null);
             loadPending();
         } catch (err) {
             showToast(err.response?.data?.message || "Failed to deny.", "error");
@@ -374,10 +453,12 @@ export default function PrivacyCenterPage() {
 
     const pendingCount = pending.length;
     const activeCount = grants.filter((g) => g.status === "ACTIVE").length;
+    const unreadEmergencyCount = emergencyAlerts.filter((a) => !a.isRead).length;
 
     const TABS = [
         { key: "active", label: "Active Access", icon: ShieldCheck, badge: activeCount },
         { key: "pending", label: "Requests", icon: ShieldAlert, badge: pendingCount },
+        { key: "alerts", label: "Emergency Alerts", icon: AlertTriangle, badge: unreadEmergencyCount },
         { key: "ledger", label: "Access Ledger", icon: Eye, badge: null },
         { key: "pin", label: "Consent PIN", icon: Key, badge: null },
     ];
@@ -559,6 +640,84 @@ export default function PrivacyCenterPage() {
             )}
 
             {/* ── CONSENT PIN ── */}
+            {tab === "alerts" && (
+                <div className="space-y-3">
+                    {loading && (
+                        <div className="flex justify-center py-8">
+                            <RefreshCw size={22} className="animate-spin text-indigo-500" />
+                        </div>
+                    )}
+                    {!loading && emergencyAlerts.length === 0 && (
+                        <div className="text-center py-12 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                            <ShieldCheck size={40} className="mx-auto text-emerald-500 mb-3 opacity-80" />
+                            <p className="text-slate-600 dark:text-slate-300 font-medium">
+                                No emergency break-glass access events recorded.
+                            </p>
+                        </div>
+                    )}
+                    {emergencyAlerts.map((alert) => (
+                        <div
+                            key={alert._id}
+                            className={`rounded-2xl border p-4 space-y-2.5 ${
+                                !alert.isRead
+                                    ? "bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800"
+                                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                            }`}
+                        >
+                            <div className="flex items-start justify-between gap-2">
+                                <div>
+                                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                                        <AlertTriangle size={15} className="text-red-600 dark:text-red-400" />
+                                        {alert.accessedByName} ({alert.accessedByRole})
+                                    </p>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                        {new Date(alert.createdAt).toLocaleString("en-IN")} · Duration: {alert.durationMinutes || 60} mins
+                                    </p>
+                                </div>
+                                <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                        !alert.isRead
+                                            ? "bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-200"
+                                            : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                    }`}
+                                >
+                                    {!alert.isRead ? "Unread" : "Acknowledged"}
+                                </span>
+                            </div>
+                            <p className="text-xs text-slate-700 dark:text-slate-300">
+                                <strong>Reason:</strong> {alert.emergencyReason}
+                            </p>
+                            {Array.isArray(alert.categoriesShared) && alert.categoriesShared.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {alert.categoriesShared.map((c) => (
+                                        <span
+                                            key={c}
+                                            className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                        >
+                                            {c}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            {!alert.isRead && (
+                                <div className="pt-1 flex justify-end">
+                                    <button
+                                        type="button"
+                                        disabled={actionLoading}
+                                        onClick={() => handleAcknowledgeAlert(alert._id)}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2D6A4F] hover:bg-[#1B4332] text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                                    >
+                                        <CheckCircle size={13} />
+                                        Acknowledge
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {/* ── CONSENT PIN ── */}
             {tab === "pin" && (
                 <div className="space-y-4">
                     <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-4">
@@ -636,6 +795,26 @@ export default function PrivacyCenterPage() {
                     loadGrants();
                 }}
             />
+
+            {approvingGrant && (
+                <ApproveGrantModal
+                    key={approvingGrant._id}
+                    grant={approvingGrant}
+                    onClose={() => setApprovingGrant(null)}
+                    onConfirm={handleConfirmApproveScopes}
+                    onDeny={handleDeny}
+                    loading={actionLoading}
+                />
+            )}
+
+            {pendingDocGrant && (
+                <SelectExternalDocsModal
+                    grant={pendingDocGrant}
+                    onClose={() => setPendingDocGrant(null)}
+                    onConfirm={handleConfirmApproveWithDocs}
+                    loading={actionLoading}
+                />
+            )}
         </div>
     );
 }

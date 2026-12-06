@@ -11,6 +11,7 @@ import {
     stopMonitoring,
     getMonitoringControl,
     completeMonitoring,
+    updateMonitoringLocation,
 } from "../controllers/vitalsController.js";
 
 import protect from "../middleware/authMiddleware.js";
@@ -56,6 +57,7 @@ router.post(
 
 router.post(
     "/",
+    protect,
     createVitalReading
 );
 
@@ -91,6 +93,12 @@ router.post(
     "/control/stop",
     protect,
     stopMonitoring
+);
+
+router.post(
+    "/location",
+    protect,
+    updateMonitoringLocation
 );
 
 // ============================================================

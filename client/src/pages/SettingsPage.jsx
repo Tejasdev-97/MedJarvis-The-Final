@@ -6,9 +6,11 @@ import {
     Brain,
     Info,
     Languages,
+    ShieldAlert,
 } from "lucide-react";
 import GeminiSettings from "../components/settings/GeminiSettings";
 import TranslationSettings from "../components/settings/TranslationSettings";
+import EmergencyAccessSettings from "../components/settings/EmergencyAccessSettings";
 
 export default function SettingsPage() {
     const [profile, setProfile] = useState({});
@@ -220,6 +222,30 @@ export default function SettingsPage() {
 
                     <GeminiSettings />
 
+                </section>
+            )}
+
+            {/* EMERGENCY BREAK-GLASS SETTINGS (Super Admin only) */}
+            {role === "Super Admin" && (
+                <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E0D5] dark:border-slate-800 shadow-sm p-6">
+                    <div className="flex items-center gap-3 mb-5">
+                        <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-950/60 flex items-center justify-center shrink-0">
+                            <ShieldAlert
+                                size={21}
+                                className="text-red-600 dark:text-red-400"
+                            />
+                        </div>
+                        <div>
+                            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                                Emergency Break-Glass Access Settings
+                            </h2>
+                            <p className="text-sm text-slate-500 dark:text-slate-400">
+                                Configure emergency override availability, authorised roles, duration, permitted categories, and notifications.
+                            </p>
+                        </div>
+                    </div>
+
+                    <EmergencyAccessSettings />
                 </section>
             )}
 

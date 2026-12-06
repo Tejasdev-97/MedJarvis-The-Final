@@ -43,6 +43,7 @@ router.post(
         "Doctor",
         "Health Worker"
     ),
+    requirePatientAccess({ scope: "VISIT_NOTES", allowEmergency: false }),
     saveVisit
 );
 

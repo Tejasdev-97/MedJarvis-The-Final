@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import api from "../services/api";
 
 import StatCard from "../components/dashboard/StatCard";
@@ -12,15 +13,17 @@ import { dashboardConfig } from "../data/dashboardConfig";
 
 import ProviderQrModal from "../components/qr/ProviderQrModal";
 import ScanProviderQrModal from "../components/qr/ScanProviderQrModal";
-import { QrCode, Camera } from "lucide-react";
+import { QrCode, Camera, ShieldCheck } from "lucide-react";
 
 export default function DashboardPage() {
+    const navigate = useNavigate();
     const [stats, setStats] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
     const [providerQrOpen, setProviderQrOpen] = useState(false);
     const [scanQrOpen, setScanQrOpen] = useState(false);
+    const [qrToast, setQrToast] = useState("");
 
     const profile = JSON.parse(
         localStorage.getItem("profile") || "{}"
@@ -110,7 +113,17 @@ export default function DashboardPage() {
                 return stats.hasAiSummary ? "Available" : "Not generated";
 
             case "Users":
+            case "Total Users":
                 return stats.totalUsers ?? "—";
+
+            case "Active Emergencies":
+                return stats.activeEmergencies ?? "0";
+
+            case "Active Monitoring":
+                return stats.activeMonitoring ?? "0";
+
+            case "System Health":
+                return stats.systemHealth ?? "Operational";
 
             case "Hospitals":
                 return stats.totalHospitals ?? "—";
@@ -148,6 +161,18 @@ export default function DashboardPage() {
             case "Today's Registrations":
                 return stats.todayRegistrations ?? "—";
 
+            case "Incoming Emergencies":
+                return stats.incomingEmergencies ?? "0";
+
+            case "Active Response":
+                return stats.activeAssigned ?? "0";
+
+            case "Awaiting Handover":
+                return stats.awaitingHandover ?? "0";
+
+            case "Completed Cases":
+                return stats.completedCases ?? "0";
+
             default:
                 return "—";
         }
@@ -156,6 +181,51 @@ export default function DashboardPage() {
     function getStatSubtitle(item) {
         if (loading) {
             return "Loading live data...";
+        }
+
+        if (item.title === "Total Users") {
+            return "Platform accounts";
+        }
+
+        if (item.title === "Active Emergencies") {
+            const count = stats?.activeEmergencies || 0;
+            return count > 0 ? "Requires response" : "No active alerts";
+        }
+
+        if (item.title === "Active Monitoring") {
+            const count = stats?.activeMonitoring || 0;
+            return count > 0 ? "Live monitoring sessions" : "No active sessions";
+        }
+
+        if (item.title === "System Health") {
+            return "All services online";
+        }
+
+        if (item.title === "Hospitals" && role === "Super Admin") {
+            return "Active Facilities";
+        }
+
+        if (item.title === "Patients" && role === "Super Admin") {
+            return "Registered patients";
+        }
+
+        if (item.title === "Incoming Emergencies") {
+            const count = stats?.incomingEmergencies || 0;
+            return count > 0 ? "Dispatch waiting" : "No pending dispatches";
+        }
+
+        if (item.title === "Active Response") {
+            const count = stats?.activeAssigned || 0;
+            return count > 0 ? "Response in transit" : "Available for call";
+        }
+
+        if (item.title === "Awaiting Handover") {
+            const count = stats?.awaitingHandover || 0;
+            return count > 0 ? "Arrived at hospital" : "No active handovers";
+        }
+
+        if (item.title === "Completed Cases") {
+            return "Cases handed over";
         }
 
         if (item.title === "Vitals" && stats?.latestVital?.createdAt) {
@@ -182,22 +252,26 @@ export default function DashboardPage() {
         return "Live system data";
     }
 
+    const isSuperAdmin = role === "Super Admin";
+
     return (
-        <div className="space-y-8">
+        <div className={isSuperAdmin ? "space-y-3.5" : "space-y-6"}>
 
             {/* =====================================================
                 HEADER
             ====================================================== */}
 
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                 <div>
                     <DashboardHeader
                         title={`Welcome, ${profile.displayName || "User"}`}
-                        subtitle={role}
+                        subtitle={isSuperAdmin ? "Super Admin Dashboard — Platform Overview" : role}
                     />
-                    <div className="mt-2">
-                        <RoleBadge role={role} />
-                    </div>
+                    {!isSuperAdmin && (
+                        <div>
+                            <RoleBadge role={role} />
+                        </div>
+                    )}
                 </div>
 
                 <div>
@@ -251,13 +325,11 @@ export default function DashboardPage() {
 
             <section>
                 <div
-                    className="
-                        grid
-                        grid-cols-1
-                        sm:grid-cols-2
-                        xl:grid-cols-4
-                        gap-5
-                    "
+                    className={
+                        isSuperAdmin
+                            ? "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"
+                            : "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5"
+                    }
                 >
                     {config.stats.map((item) => (
                         <StatCard
@@ -267,6 +339,9 @@ export default function DashboardPage() {
                             subtitle={getStatSubtitle(item)}
                             icon={item.icon}
                             color={item.color}
+                            variant={item.variant}
+                            compact={isSuperAdmin}
+                            onClick={item.path ? () => navigate(item.path) : undefined}
                         />
                     ))}
                 </div>
@@ -278,19 +353,22 @@ export default function DashboardPage() {
             ====================================================== */}
 
             <section
-                className="
-                    grid
-                    grid-cols-1
-                    xl:grid-cols-2
-                    gap-6
-                "
+                className={
+                    isSuperAdmin
+                        ? "grid grid-cols-1 lg:grid-cols-2 gap-3.5"
+                        : "grid grid-cols-1 xl:grid-cols-2 gap-6"
+                }
             >
                 <QuickActions
                     actions={config.actions}
+                    compact={isSuperAdmin}
                 />
 
                 <RecentActivity
                     role={role}
+                    items={stats?.activity}
+                    compact={isSuperAdmin}
+                    viewAllPath={isSuperAdmin ? "/audit-activity" : undefined}
                 />
             </section>
 
@@ -302,8 +380,18 @@ export default function DashboardPage() {
             <section>
                 <AlertsPanel
                     role={role}
+                    items={stats?.alerts}
+                    compact={isSuperAdmin}
                 />
             </section>
+
+            {/* QR Toast */}
+            {qrToast && (
+                <div className="fixed top-4 right-4 z-50 px-5 py-3 rounded-2xl shadow-2xl text-sm font-medium bg-emerald-600 text-white flex items-center gap-2">
+                    <ShieldCheck size={16} />
+                    {qrToast}
+                </div>
+            )}
 
             {/* QR Modals */}
             <ProviderQrModal
@@ -315,6 +403,10 @@ export default function DashboardPage() {
             <ScanProviderQrModal
                 open={scanQrOpen}
                 onClose={() => setScanQrOpen(false)}
+                onSuccess={(msg) => {
+                    setQrToast(msg);
+                    setTimeout(() => setQrToast(""), 3500);
+                }}
             />
         </div>
     );

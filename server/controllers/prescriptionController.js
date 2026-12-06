@@ -1,6 +1,8 @@
 import Prescription from "../models/Prescription.js";
 import MedicalTimeline from "../models/MedicalTimeline.js";
 import Profile from "../models/Profile.js";
+import AccessGrant from "../models/AccessGrant.js";
+import createAuditLog from "../utils/createAuditLog.js";
 
 // ============================================================
 // Resolve the patient the current user is allowed to access
@@ -55,25 +57,51 @@ async function patientOwnsPrescription(
 
 export const addPrescription = async (req, res) => {
     try {
-        const prescription =
-            await Prescription.create({
-                ...req.body,
-                doctor: req.user.profileId,
+        const patientId = req.body.patient || req.body.patientId;
+        const diagnosis = String(req.body.diagnosis || "").trim();
+
+        if (!patientId || !diagnosis) {
+            return res.status(400).json({
+                success: false,
+                message: "patient and diagnosis are required.",
             });
+        }
+
+        // Prevent rapid duplicate submissions (within 10 seconds)
+        const tenSecondsAgo = new Date(Date.now() - 10 * 1000);
+        const duplicate = await Prescription.findOne({
+            patient: patientId,
+            doctor: req.user.profileId,
+            diagnosis,
+            createdAt: { $gte: tenSecondsAgo },
+        }).lean();
+
+        if (duplicate) {
+            return res.status(409).json({
+                success: false,
+                message: "Duplicate prescription submission detected.",
+                data: duplicate,
+            });
+        }
+
+        const prescription = await Prescription.create({
+            ...req.body,
+            patient: patientId,
+            diagnosis,
+            doctor: req.user.profileId,
+        });
 
         await MedicalTimeline.create({
-            patient: req.body.patient,
+            patient: patientId,
             title: "Prescription Added",
-            description:
-                `Diagnosis: ${req.body.diagnosis}`,
+            description: `Diagnosis: ${diagnosis}`,
             eventType: "Prescription",
             createdBy: req.user.profileId,
         });
 
         res.status(201).json({
             success: true,
-            message:
-                "Prescription Added Successfully",
+            message: "Prescription Added Successfully",
             data: prescription,
         });
     } catch (error) {
@@ -146,7 +174,10 @@ export const getPrescription = async (
                     "doctor",
                     "displayName role"
                 )
-                .populate("patient");
+                .populate(
+                    "patient",
+                    "firstName lastName medJarvisId age gender bloodGroup"
+                );
 
         if (!prescription) {
             return res.status(404).json({
@@ -156,17 +187,71 @@ export const getPrescription = async (
             });
         }
 
-        const allowed =
-            await patientOwnsPrescription(
-                prescription,
-                req
-            );
+        const patId = prescription.patient?._id || prescription.patient;
 
-        if (!allowed) {
-            return res.status(403).json({
-                success: false,
-                message:
-                    "Access denied for this prescription.",
+        if (req.user?.role === "Patient") {
+            const allowed = await patientOwnsPrescription(prescription, req);
+            if (!allowed) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied for this prescription.",
+                });
+            }
+        } else if (req.user?.role !== "Super Admin") {
+            const now = new Date();
+            const activeGrant = await AccessGrant.findOne({
+                patient: patId,
+                provider: req.user.profileId,
+                $and: [
+                    {
+                        $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+                    },
+                    {
+                        $or: [
+                            {
+                                status: "ACTIVE",
+                                scopes: { $in: ["PRESCRIPTIONS", "ALL"] },
+                            },
+                            {
+                                status: "EMERGENCY",
+                                isEmergency: true,
+                            },
+                        ],
+                    },
+                ],
+            }).lean();
+
+            if (!activeGrant) {
+                await createAuditLog({
+                    user: req.user.accountId,
+                    patient: patId,
+                    action: "ACCESS_DENIED: Prescription read without PRESCRIPTIONS grant",
+                    profile: req.user.profileId,
+                    role: req.user.role,
+                    actionCategory: "VIEW_PRESCRIPTIONS",
+                    result: "DENIED",
+                    ipAddress: req.ip || "",
+                });
+
+                return res.status(403).json({
+                    success: false,
+                    message:
+                        "Access denied. Patient consent for PRESCRIPTIONS is required.",
+                    code: "SCOPE_DENIED",
+                });
+            }
+
+            await createAuditLog({
+                user: req.user.accountId,
+                patient: patId,
+                action: "VIEW_PRESCRIPTION_DETAIL",
+                profile: req.user.profileId,
+                role: req.user.role,
+                actionCategory: "VIEW_PRESCRIPTIONS",
+                accessGrantId: activeGrant._id,
+                dataCategories: ["PRESCRIPTIONS"],
+                result: "SUCCESS",
+                ipAddress: req.ip || "",
             });
         }
 

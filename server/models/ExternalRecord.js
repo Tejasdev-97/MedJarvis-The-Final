@@ -7,12 +7,12 @@ import mongoose from "mongoose";
 // hospitals, laboratories, pharmacies, vaccination centres,
 // other healthcare providers.
 //
-// ABHA-inspired patient-controlled longitudinal record.
-// Does NOT claim official ABDM/ABHA interoperability.
-//
-// Every record carries full provenance so the AI summary
-// and clinical staff can clearly distinguish:
-//   MedJarvis internal data vs. external facility records.
+// Architecture:
+//   - Metadata stored in this collection (ExternalRecord)
+//   - Binary PDF / image files stored securely in MongoDB GridFS
+//     via "externalRecordsBucket"
+//   - gridFsFileId links metadata to binary content
+//   - thumbnailGridFsFileId links to separate preview thumbnail
 // ============================================================
 
 const externalRecordSchema = new mongoose.Schema(
@@ -90,14 +90,56 @@ const externalRecordSchema = new mongoose.Schema(
             default: "",
         },
 
-        // ── Document reference ────────────────────────────────
-        // Stores a URL, base64 data-URI, or file reference.
-        documentUrl: {
+        // ── MongoDB GridFS Binary Storage ─────────────────────
+        // gridFsFileId: ObjectId referencing file in externalRecordsBucket.files
+        gridFsFileId: {
+            type: mongoose.Schema.Types.ObjectId,
+            default: null,
+            index: true,
+        },
+
+        // SHA-256 checksum of original file for data integrity verification
+        fileChecksum: {
             type: String,
             default: "",
         },
 
+        // Thumbnail stored separately in GridFS for quick library previews
+        thumbnailGridFsFileId: {
+            type: mongoose.Schema.Types.ObjectId,
+            default: null,
+        },
+
+        thumbnailStatus: {
+            type: String,
+            enum: ["PENDING", "READY", "FAILED", "NONE"],
+            default: "NONE",
+        },
+
+        // Original file attributes
+        originalFileName: {
+            type: String,
+            default: "",
+        },
+
+        fileSize: {
+            type: Number,
+            default: 0,
+        },
+
         documentMimeType: {
+            type: String,
+            default: "",
+        },
+
+        // ── Backward compatibility fields ─────────────────────
+        // Retained for migration of older local files
+        filePath: {
+            type: String,
+            default: "",
+        },
+
+        documentUrl: {
             type: String,
             default: "",
         },
@@ -148,17 +190,23 @@ const externalRecordSchema = new mongoose.Schema(
         },
 
         // ── Consent context ───────────────────────────────────
-        // Which access grant permitted the import of this record.
         consentGrantId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "AccessGrant",
             default: null,
         },
 
-        // ── Soft delete ───────────────────────────────────────
+        // ── Soft delete flag & deletion lifecycle ──────────
         isDeleted: {
             type: Boolean,
             default: false,
+        },
+
+        deletionStatus: {
+            type: String,
+            enum: ["ACTIVE", "DELETING"],
+            default: "ACTIVE",
+            index: true,
         },
     },
     {
@@ -166,7 +214,8 @@ const externalRecordSchema = new mongoose.Schema(
     }
 );
 
-externalRecordSchema.index({ patient: 1, recordDate: -1 });
-externalRecordSchema.index({ patient: 1, recordType: 1 });
+// Indexes for fast retrieval and sorting (newest first)
+externalRecordSchema.index({ patient: 1, recordDate: -1, createdAt: -1 });
+externalRecordSchema.index({ patient: 1, recordType: 1, recordDate: -1 });
 
 export default mongoose.model("ExternalRecord", externalRecordSchema);

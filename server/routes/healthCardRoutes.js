@@ -11,6 +11,7 @@ import {
 
 import protect from "../middleware/authMiddleware.js";
 import authorizeRoles from "../middleware/roleMiddleware.js";
+import requirePatientAccess from "../middleware/requirePatientAccess.js";
 
 const router = express.Router();
 
@@ -45,6 +46,7 @@ router.get(
         "Health Worker",
         "Patient"
     ),
+    requirePatientAccess({ scope: "PROFILE", idParam: "id" }),
     downloadHealthCardPDF
 );
 
@@ -62,6 +64,7 @@ router.get(
         "Health Worker",
         "Patient"
     ),
+    requirePatientAccess({ scope: "PROFILE", idParam: "id" }),
     downloadQRCodePNG
 );
 
@@ -108,6 +111,7 @@ router.get(
         "Ambulance Staff",
         "Patient"
     ),
+    requirePatientAccess({ scope: "PROFILE", idParam: "id" }),
     getHealthCard
 );
 

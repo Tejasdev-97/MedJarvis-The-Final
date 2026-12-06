@@ -16,6 +16,20 @@ import {
 } from "lucide-react";
 
 import api from "../services/api";
+import Logo from "../components/common/Logo";
+import { calculateAge, formatDOB } from "../utils/dateUtils";
+
+function getViewerProfile() {
+    try {
+        const raw = localStorage.getItem("profile");
+        if (raw && raw !== "undefined" && raw !== "null") {
+            return JSON.parse(raw);
+        }
+    } catch {
+        // ignore
+    }
+    return {};
+}
 
 export default function HealthCardPage() {
     const { patientId } = useParams();
@@ -24,6 +38,18 @@ export default function HealthCardPage() {
     const [patient, setPatient] = useState(null);
     const [card, setCard] = useState(null);
     const [error, setError] = useState("");
+
+    // Determine contextual title once patient is loaded
+    const viewerProfile = getViewerProfile();
+    const isPatientRole = viewerProfile.role === "Patient";
+    // Staff-viewing: patientId param exists and viewer is not a Patient role
+    const isStaffViewing = Boolean(patientId) && !isPatientRole;
+    const pageTitle = isStaffViewing && patient
+        ? `${patient.firstName} ${patient.lastName}'s Health Card`
+        : "My Health Card";
+    const pageSubtitle = isStaffViewing && patient
+        ? "MedJarvis health identity for the selected patient."
+        : "Your verified MedJarvis healthcare identity.";
 
     useEffect(() => {
         let mounted = true;
@@ -86,7 +112,7 @@ export default function HealthCardPage() {
             const link = document.createElement("a");
 
             link.href = url;
-            link.download = "MedJarvis-HealthCard.pdf";
+            link.download = `MedJarvis-HealthCard-${patient.medJarvisId || patient._id}.pdf`;
 
             document.body.appendChild(link);
 
@@ -120,7 +146,7 @@ export default function HealthCardPage() {
             const link = document.createElement("a");
 
             link.href = url;
-            link.download = "MedJarvis-QR.png";
+            link.download = `MedJarvis-QR-${patient.medJarvisId || patient._id}.png`;
 
             document.body.appendChild(link);
 
@@ -359,7 +385,7 @@ export default function HealthCardPage() {
                             dark:text-emerald-400
                         "
                     >
-                        My Health Card
+                        {pageTitle}
                     </h1>
 
                     <p
@@ -372,7 +398,7 @@ export default function HealthCardPage() {
                             font-medium
                         "
                     >
-                        Your verified MedJarvis healthcare identity.
+                        {pageSubtitle}
                     </p>
                 </div>
 
@@ -423,41 +449,49 @@ export default function HealthCardPage() {
                             gap-3
                         "
                     >
-                        <div>
-                            <p
-                                className="
-                                    text-[#D8F3DC]
-                                    text-xs
-                                    font-bold
-                                    uppercase
-                                    tracking-wider
-                                "
-                            >
-                                MedJarvis
-                            </p>
+                        <div className="flex items-center gap-3.5">
+                            <Logo
+                                variant="sidebar"
+                                showText={false}
+                                className="shrink-0"
+                            />
 
-                            <h2
-                                className="
-                                    text-xl
-                                    sm:text-2xl
-                                    font-bold
-                                    mt-0.5
-                                "
-                            >
-                                Health Card
-                            </h2>
+                            <div>
+                                <p
+                                    className="
+                                        text-[#D8F3DC]
+                                        text-xs
+                                        font-bold
+                                        uppercase
+                                        tracking-wider
+                                    "
+                                >
+                                    MedJarvis
+                                </p>
 
-                            <p
-                                className="
-                                    mt-0.5
-                                    text-white
-                                    text-sm
-                                    font-medium
-                                    opacity-90
-                                "
-                            >
-                                Secure Digital Patient Identity
-                            </p>
+                                <h2
+                                    className="
+                                        text-xl
+                                        sm:text-2xl
+                                        font-bold
+                                        mt-0.5
+                                    "
+                                >
+                                    Health Card
+                                </h2>
+
+                                <p
+                                    className="
+                                        mt-0.5
+                                        text-white
+                                        text-sm
+                                        font-medium
+                                        opacity-90
+                                    "
+                                >
+                                    Secure Digital Patient Identity
+                                </p>
+                            </div>
                         </div>
 
                         <div
@@ -615,6 +649,26 @@ export default function HealthCardPage() {
                             />
 
                             <InfoCard
+                                icon={<CalendarDays size={18} />}
+                                title="Date of Birth"
+                                value={
+                                    patient.dateOfBirth
+                                        ? formatDOB(patient.dateOfBirth)
+                                        : "Not recorded"
+                                }
+                            />
+
+                            <InfoCard
+                                icon={<CalendarDays size={18} />}
+                                title="Age"
+                                value={
+                                    patient.dateOfBirth
+                                        ? `${calculateAge(patient.dateOfBirth)} yrs`
+                                        : "Age unavailable"
+                                }
+                            />
+
+                            <InfoCard
                                 icon={<Droplets size={18} />}
                                 title="Blood Group"
                                 value={
@@ -629,16 +683,6 @@ export default function HealthCardPage() {
                                 value={
                                     patient.emergencyContact ||
                                     "Not available"
-                                }
-                            />
-
-                            <InfoCard
-                                icon={<TriangleAlert size={18} />}
-                                title="Allergies"
-                                value={
-                                    patient.allergies?.length
-                                        ? patient.allergies.join(", ")
-                                        : "None reported"
                                 }
                             />
 
@@ -659,7 +703,7 @@ export default function HealthCardPage() {
                             <InfoCard
                                 icon={<CalendarDays size={18} />}
                                 title="Status"
-                                value={patient.status || "Healthy"}
+                                value={patient.status || "Not available"}
                             />
 
                             <InfoCard

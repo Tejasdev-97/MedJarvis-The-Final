@@ -20,18 +20,24 @@ import SettingsPage from "../pages/SettingsPage";
 import PatientSummaryPage from "../pages/PatientSummaryPage";
 import MedicalHistoryPage from "../pages/MedicalHistoryPage";
 import PrescriptionsPage from "../pages/PrescriptionsPage";
+import ExternalRecordsPage from "../pages/ExternalRecordsPage";
 import AIHealthSummaryPage from "../pages/AIHealthSummaryPage";
 import EmergencyPage from "../pages/EmergencyPage";
+import EmergencyCasesPage from "../pages/EmergencyCasesPage";
 import PrivacyCenterPage from "../pages/PrivacyCenterPage";
 
 import ComingSoonPage from "../pages/ComingSoonPage";
 import UsersPage from "../pages/UsersPage";
+import HospitalsPage from "../pages/HospitalsPage";
+import AuditActivityPage from "../pages/AuditActivityPage";
+import StaffPage from "../pages/StaffPage";
 import RegisterPatientPage from "../pages/RegisterPatientPage";
 import AddPrescriptionPage from "../pages/AddPrescriptionPage";
 
 import ProtectedRoute from "./ProtectedRoute";
 import DoctorVisitPage from "../pages/DoctorVisitPage";
 import MonitoringPage from "../pages/MonitoringPage";
+import FloatingAI from "../components/landing/FloatingAI";
 
 export default function AppRouter() {
     return (
@@ -62,8 +68,10 @@ export default function AppRouter() {
                     <Route path="/visits/:patientId" element={<DoctorVisitPage />} />
 
                     <Route path="/medical-history" element={<MedicalHistoryPage />} />
+                    <Route path="/medical-history/:patientId" element={<MedicalHistoryPage />} />
                     <Route path="/prescriptions" element={<PrescriptionsPage />} />
-                    <Route path="/external-records" element={<ComingSoonPage />} />
+                    <Route path="/external-records" element={<ExternalRecordsPage />} />
+                    <Route path="/external-records/:patientId" element={<ExternalRecordsPage />} />
 
                     <Route path="/health-card" element={<HealthCardPage />} />
                     <Route path="/health-card/:patientId" element={<HealthCardPage />} />
@@ -92,6 +100,15 @@ export default function AppRouter() {
                         element={<EmergencyPage />}
                     />
 
+                    <Route
+                        path="/emergency-cases"
+                        element={
+                            <ProtectedRoute allowedRoles={["Ambulance Staff", "Super Admin"]}>
+                                <EmergencyCasesPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
 
                     {/* =================================================
                         PRIVACY CENTER  (patient-facing)
@@ -109,17 +126,38 @@ export default function AppRouter() {
 
                     <Route
                         path="/users"
-                        element={<UsersPage />}
+                        element={
+                            <ProtectedRoute allowedRoles={["Super Admin"]}>
+                                <UsersPage />
+                            </ProtectedRoute>
+                        }
                     />
 
                     <Route
                         path="/hospitals"
-                        element={<ComingSoonPage />}
+                        element={
+                            <ProtectedRoute allowedRoles={["Super Admin"]}>
+                                <HospitalsPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/audit-activity"
+                        element={
+                            <ProtectedRoute allowedRoles={["Super Admin"]}>
+                                <AuditActivityPage />
+                            </ProtectedRoute>
+                        }
                     />
 
                     <Route
                         path="/audit"
-                        element={<ComingSoonPage />}
+                        element={
+                            <ProtectedRoute allowedRoles={["Super Admin"]}>
+                                <AuditActivityPage />
+                            </ProtectedRoute>
+                        }
                     />
 
                     <Route
@@ -129,7 +167,11 @@ export default function AppRouter() {
 
                     <Route
                         path="/staff"
-                        element={<ComingSoonPage />}
+                        element={
+                            <ProtectedRoute allowedRoles={["Hospital Manager"]}>
+                                <StaffPage />
+                            </ProtectedRoute>
+                        }
                     />
 
                     <Route
@@ -180,6 +222,8 @@ export default function AppRouter() {
                 />
 
             </Routes>
+
+            <FloatingAI />
 
         </BrowserRouter>
 

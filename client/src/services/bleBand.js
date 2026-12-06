@@ -1,3 +1,6 @@
+import { Capacitor } from "@capacitor/core";
+import { BleClient } from "@capacitor-community/bluetooth-le";
+
 const MEDJARVIS_BLE_SERVICE_UUID =
     "7d2f1000-7c3b-4f2e-9d2c-5a1e8b7c1000";
 
@@ -38,6 +41,13 @@ const textFrameBuffers = {
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+
+function isNativePlatform() {
+    return (
+        typeof Capacitor !== "undefined" &&
+        Capacitor.isNativePlatform()
+    );
+}
 
 function assertWebBluetoothAvailable() {
     if (
@@ -423,13 +433,28 @@ function resetConnectionState() {
 
 export function isWebBluetoothSupported() {
     return (
-        typeof navigator !==
-        "undefined" &&
-        !!navigator.bluetooth
+        isNativePlatform() ||
+        (typeof navigator !==
+            "undefined" &&
+            !!navigator.bluetooth)
     );
 }
 
+export function isNativeBleSupported() {
+    return isNativePlatform();
+}
+
 export async function scanForMedJarvisBand() {
+    if (isNativePlatform()) {
+        await BleClient.initialize();
+        const device = await BleClient.requestDevice({
+            services: [MEDJARVIS_BLE_SERVICE_UUID],
+            optionalServices: [MEDJARVIS_BLE_SERVICE_UUID],
+        });
+        selectedDevice = device;
+        return device;
+    }
+
     assertWebBluetoothAvailable();
 
     /*
@@ -469,8 +494,6 @@ export async function connectMedJarvisBand(
     device = selectedDevice,
     callbacks = {}
 ) {
-    assertWebBluetoothAvailable();
-
     if (!device) {
         throw new Error(
             "No MedJarvis Band has been selected."
@@ -479,6 +502,188 @@ export async function connectMedJarvisBand(
 
     activeCallbacks =
         callbacks;
+
+    if (isNativePlatform()) {
+        const deviceId = device.deviceId || device.id || device;
+
+        await BleClient.initialize();
+
+        const currentConnectedId = connectedDevice?.deviceId || connectedDevice?.id;
+        if (connectedDevice && currentConnectedId !== deviceId) {
+            await disconnectMedJarvisBand();
+        }
+
+        selectedDevice = device;
+
+        await BleClient.connect(deviceId, () => {
+            clearFrameBuffers();
+            resetConnectionState();
+            activeCallbacks.onDisconnected?.();
+        });
+
+        connectedDevice = device;
+
+        await BleClient.startNotifications(
+            deviceId,
+            MEDJARVIS_BLE_SERVICE_UUID,
+            BLE_STATUS_UUID,
+            (value) => handleStatusNotification({ target: { value } })
+        );
+
+        await BleClient.startNotifications(
+            deviceId,
+            MEDJARVIS_BLE_SERVICE_UUID,
+            BLE_VITALS_UUID,
+            (value) => handleVitalsNotification({ target: { value } })
+        );
+
+        await BleClient.startNotifications(
+            deviceId,
+            MEDJARVIS_BLE_SERVICE_UUID,
+            BLE_PPG_UUID,
+            (value) => handlePPGNotification({ target: { value } })
+        );
+
+        await BleClient.startNotifications(
+            deviceId,
+            MEDJARVIS_BLE_SERVICE_UUID,
+            BLE_EMERGENCY_UUID,
+            (value) => handleEmergencyNotification({ target: { value } })
+        );
+
+        let bandId = "";
+        try {
+            const deviceInfoValue = await BleClient.read(
+                deviceId,
+                MEDJARVIS_BLE_SERVICE_UUID,
+                BLE_DEVICE_INFO_UUID
+            );
+            bandId = decodeUtf8(deviceInfoValue).trim();
+        } catch (error) {
+            console.warn(
+                "Unable to read MedJarvis Band ID natively:",
+                error
+            );
+        }
+
+        if (!bandId) {
+            bandId =
+                device.name ||
+                "Unknown MedJarvis Band";
+        }
+
+        activeCallbacks.onConnected?.({
+            device,
+            bandId,
+        });
+
+        let authorizationResolve;
+        let authorizationReject;
+        let authorizationFinished = false;
+
+        const previousOnAuthorized =
+            activeCallbacks.onAuthorized;
+
+        const authorizationPromise =
+            new Promise((resolve, reject) => {
+                authorizationResolve = resolve;
+                authorizationReject = reject;
+
+                const timeout =
+                    window.setTimeout(() => {
+                        if (
+                            authorizationFinished
+                        ) {
+                            return;
+                        }
+
+                        authorizationFinished =
+                            true;
+
+                        reject(
+                            new Error(
+                                "The MedJarvis Band did not confirm authorization. Keep the ESP32 powered on and try again."
+                            )
+                        );
+                    }, 5000);
+
+                activeCallbacks.onAuthorized =
+                    (data) => {
+                        previousOnAuthorized?.(
+                            data
+                        );
+
+                        if (
+                            authorizationFinished
+                        ) {
+                            return;
+                        }
+
+                        authorizationFinished =
+                            true;
+
+                        window.clearTimeout(
+                            timeout
+                        );
+
+                        resolve(
+                            data?.authorized ===
+                            true
+                        );
+                    };
+            });
+
+        try {
+            const encodedAuth = encoder.encode(MEDJARVIS_BLE_AUTH_TOKEN);
+            const authDataView = new DataView(
+                encodedAuth.buffer,
+                encodedAuth.byteOffset,
+                encodedAuth.byteLength
+            );
+
+            await BleClient.write(
+                deviceId,
+                MEDJARVIS_BLE_SERVICE_UUID,
+                BLE_AUTH_UUID,
+                authDataView
+            );
+
+            const authorized =
+                await authorizationPromise;
+
+            activeCallbacks.onAuthorized =
+                previousOnAuthorized;
+
+            if (!authorized) {
+                await disconnectMedJarvisBand();
+
+                throw new Error(
+                    "MedJarvis Band authorization was rejected."
+                );
+            }
+
+            return {
+                device,
+                bandId,
+                authorized: true,
+            };
+        } catch (error) {
+            authorizationFinished = true;
+
+            authorizationReject?.(
+                error
+            );
+
+            activeCallbacks.onAuthorized =
+                previousOnAuthorized;
+
+            await disconnectMedJarvisBand();
+
+            throw error;
+        }
+    }
+
+    assertWebBluetoothAvailable();
 
     if (
         connectedDevice &&
@@ -778,17 +983,39 @@ export async function connectMedJarvisBand(
 export async function sendBandCommand(
     command
 ) {
+    if (!command) {
+        throw new Error(
+            "A MedJarvis Band command is required."
+        );
+    }
+
+    if (isNativePlatform()) {
+        const deviceId = connectedDevice?.deviceId || connectedDevice?.id || selectedDevice?.deviceId || selectedDevice?.id;
+        if (!deviceId) {
+            throw new Error(
+                "MedJarvis Band is not connected."
+            );
+        }
+        const encoded = encoder.encode(String(command));
+        const dataView = new DataView(
+            encoded.buffer,
+            encoded.byteOffset,
+            encoded.byteLength
+        );
+        await BleClient.write(
+            deviceId,
+            MEDJARVIS_BLE_SERVICE_UUID,
+            BLE_CONTROL_UUID,
+            dataView
+        );
+        return;
+    }
+
     if (
         !characteristics?.control
     ) {
         throw new Error(
             "MedJarvis Band is not connected."
-        );
-    }
-
-    if (!command) {
-        throw new Error(
-            "A MedJarvis Band command is required."
         );
     }
 
@@ -800,6 +1027,27 @@ export async function sendBandCommand(
 }
 
 export async function disconnectMedJarvisBand() {
+    if (isNativePlatform()) {
+        const deviceId = connectedDevice?.deviceId || connectedDevice?.id || selectedDevice?.deviceId || selectedDevice?.id;
+        if (deviceId) {
+            try {
+                await BleClient.stopNotifications(deviceId, MEDJARVIS_BLE_SERVICE_UUID, BLE_STATUS_UUID);
+                await BleClient.stopNotifications(deviceId, MEDJARVIS_BLE_SERVICE_UUID, BLE_VITALS_UUID);
+                await BleClient.stopNotifications(deviceId, MEDJARVIS_BLE_SERVICE_UUID, BLE_PPG_UUID);
+                await BleClient.stopNotifications(deviceId, MEDJARVIS_BLE_SERVICE_UUID, BLE_EMERGENCY_UUID);
+                await BleClient.disconnect(deviceId);
+            } catch (error) {
+                console.warn(
+                    "Native BLE disconnect warning:",
+                    error
+                );
+            }
+        }
+        resetConnectionState();
+        activeCallbacks = {};
+        return;
+    }
+
     const device =
         connectedDevice ||
         selectedDevice;

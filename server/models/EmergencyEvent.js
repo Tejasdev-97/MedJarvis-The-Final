@@ -60,9 +60,25 @@ const emergencyEventSchema = new mongoose.Schema(
                 "not_sent",
                 "accepted",
                 "delivered",
+                "mocked",
                 "failed",
             ],
             default: "not_sent",
+        },
+
+        smsProvider: {
+            type: String,
+            default: "",
+        },
+
+        smsPayloadPreview: {
+            type: mongoose.Schema.Types.Mixed,
+            default: null,
+        },
+
+        isSimulated: {
+            type: Boolean,
+            default: false,
         },
 
         // ============================================================
@@ -160,6 +176,84 @@ const emergencyEventSchema = new mongoose.Schema(
 
         longitude: {
             type: Number,
+            default: null,
+        },
+
+        gpsAccuracy: {
+            type: Number,
+            default: null,
+        },
+
+        gpsCapturedAt: {
+            type: Date,
+            default: null,
+        },
+
+        locationStatus: {
+            type: String,
+            enum: ["FRESH_ACCURATE", "FRESH_APPROXIMATE", "STALE_LAST_KNOWN", "UNAVAILABLE"],
+            default: "UNAVAILABLE",
+        },
+
+        locationSource: {
+            type: String,
+            default: "",
+        },
+
+        googleMapsUrl: {
+            type: String,
+            default: "",
+        },
+
+        // ============================================================
+        // AMBULANCE TRANSPORT
+        // ============================================================
+
+        assignedAmbulance: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Profile",
+            default: null,
+        },
+
+        assignedAt: {
+            type: Date,
+            default: null,
+        },
+
+        transportStatus: {
+            type: String,
+            enum: [
+                "pending",
+                "accepted",
+                "en_route_patient",
+                "arrived_patient",
+                "patient_picked_up",
+                "en_route_hospital",
+                "arrived_hospital",
+                "handed_over",
+            ],
+            default: "pending",
+        },
+
+        destinationHospital: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Hospital",
+            default: null,
+        },
+
+        handoverNotes: {
+            type: String,
+            default: "",
+        },
+
+        handoverAt: {
+            type: Date,
+            default: null,
+        },
+
+        handoverBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Profile",
             default: null,
         },
 

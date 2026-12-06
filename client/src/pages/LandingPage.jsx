@@ -7,7 +7,6 @@ import WorkflowSection from "../components/landing/WorkflowSection";
 import RolesSection from "../components/landing/RolesSection";
 import CTASection from "../components/landing/CTASection";
 import FooterSection from "../components/landing/FooterSection";
-import FloatingAI from "../components/landing/FloatingAI";
 import BackToTop from "../components/landing/BackToTop";
 import { useTheme } from "../context/ThemeContext";
 
@@ -18,47 +17,47 @@ export default function LandingPage() {
 
     return (
         <div
-            id="home"
             className={`
                 min-h-screen
+                overflow-x-clip
                 transition-colors
                 duration-300
                 ${
                     darkMode
-                        ? "bg-[#0F172A] text-slate-100"
-                        : "bg-gradient-to-b from-[#F8FFFB] via-white to-[#F3FFF8] text-gray-900"
+                        ? "bg-[#0B1416] text-slate-100"
+                        : "bg-[#FAF7F2] text-[#111827]"
                 }
             `}
         >
             <Navbar />
 
-            <HeroSection
-                darkMode={darkMode}
-                navigate={navigate}
-            />
+            <main>
+                <HeroSection
+                    darkMode={darkMode}
+                    navigate={navigate}
+                />
 
-            <FeatureSection
-                darkMode={darkMode}
-            />
+                <FeatureSection
+                    darkMode={darkMode}
+                />
 
-            <WorkflowSection
-                darkMode={darkMode}
-            />
+                <WorkflowSection
+                    darkMode={darkMode}
+                />
 
-            <RolesSection
-                darkMode={darkMode}
-            />
+                <RolesSection
+                    darkMode={darkMode}
+                />
 
-            <CTASection
-                darkMode={darkMode}
-                navigate={navigate}
-            />
+                <CTASection
+                    darkMode={darkMode}
+                    navigate={navigate}
+                />
+            </main>
 
             <FooterSection
                 darkMode={darkMode}
             />
-
-            <FloatingAI />
 
             <BackToTop />
         </div>

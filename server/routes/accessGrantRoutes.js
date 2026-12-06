@@ -14,6 +14,10 @@ import {
     getPendingRequests,
     getAccessLedger,
     setupConsentPin,
+    getExternalRecordsForGrant,
+    resolveProviderForQr,
+    grantViaProviderQr,
+    getPatientAccessStatus,
 } from "../controllers/accessGrantController.js";
 
 const router = express.Router();
@@ -48,11 +52,17 @@ router.post(
     useConsentPin
 );
 
-// Emergency break-glass
+// Emergency break-glass (policy & authorisedRoles enforced inside controller)
 router.post(
     "/emergency",
     protect,
-    authorizeRoles("Ambulance Staff", "Doctor", "Super Admin"),
+    authorizeRoles(
+        "Ambulance Staff",
+        "Doctor",
+        "Health Worker",
+        "Hospital Manager",
+        "Super Admin"
+    ),
     emergencyAccess
 );
 
@@ -68,6 +78,20 @@ router.get(
         "Super Admin"
     ),
     getMyPatients
+);
+
+// Get current provider's non-clinical permission status for a patient
+router.get(
+    "/patient-status/:patientId",
+    protect,
+    authorizeRoles(
+        "Doctor",
+        "Health Worker",
+        "Hospital Manager",
+        "Ambulance Staff",
+        "Super Admin"
+    ),
+    getPatientAccessStatus
 );
 
 // ============================================================
@@ -106,6 +130,21 @@ router.post(
     setupConsentPin
 );
 
+// Workflow B: Patient verifies a Provider QR & grants direct consent
+router.get(
+    "/provider/:providerId",
+    protect,
+    authorizeRoles("Patient"),
+    resolveProviderForQr
+);
+
+router.post(
+    "/grant-via-qr",
+    protect,
+    authorizeRoles("Patient"),
+    grantViaProviderQr
+);
+
 // Approve a pending request
 router.patch(
     "/:grantId/approve",
@@ -128,6 +167,14 @@ router.patch(
     protect,
     authorizeRoles("Patient"),
     revokeAccess
+);
+
+// Get patient's external records for a pending grant (document selection step)
+router.get(
+    "/:grantId/external-records",
+    protect,
+    authorizeRoles("Patient"),
+    getExternalRecordsForGrant
 );
 
 export default router;

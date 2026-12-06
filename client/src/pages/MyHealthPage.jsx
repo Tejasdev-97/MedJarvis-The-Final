@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
     Activity,
+    AlertTriangle,
     Gauge,
     HeartPulse,
+    MapPin,
     Play,
     Radio,
     RotateCcw,
@@ -21,6 +23,15 @@ import {
     scanForMedJarvisBand,
     sendBandCommand,
 } from "../services/bleBand";
+import {
+    classifyClientLocation,
+    getLatestTrackedLocation,
+    isGeolocationSupported,
+    queryLocationPermissionState,
+    requestSingleLocationFix,
+    startLocationWatcher,
+    stopLocationWatcher,
+} from "../utils/patientLocationTracker";
 
 const BAND_ID = "BAND-MJ-001";
 
@@ -90,6 +101,28 @@ export default function MyHealthPage({ overridePatientId }) {
 
     const [waveformSequence, setWaveformSequence] =
         useState(0);
+
+    // ============================================================
+    // EMERGENCY GPS LOCATION TRACKING STATE
+    // ============================================================
+
+    const [gpsPermissionState, setGpsPermissionState] =
+        useState("prompt");
+
+    const [gpsLocation, setGpsLocation] =
+        useState(null);
+
+    const [gpsTrackingActive, setGpsTrackingActive] =
+        useState(false);
+
+    const [gpsChecking, setGpsChecking] =
+        useState(false);
+
+    const [gpsError, setGpsError] =
+        useState("");
+
+    const lastLocationSyncRef =
+        useRef(0);
 
     // ============================================================
     // BLE / MEDJARVIS BAND STATE
@@ -899,6 +932,8 @@ export default function MyHealthPage({ overridePatientId }) {
                                 BAND_ID,
                             mode:
                                 selectedMode,
+                            patientId:
+                                patientId,
                         }
                     );
 
@@ -928,6 +963,9 @@ export default function MyHealthPage({ overridePatientId }) {
                 setSensorMessage(
                     "Monitoring session started. Starting the ESP32 sensor..."
                 );
+
+                // Start GPS watchPosition tracking for emergency readiness without blocking BLE/vitals
+                beginGpsTracking({ forceSync: true });
 
                 const command =
                     selectedMode ===
@@ -1042,6 +1080,8 @@ export default function MyHealthPage({ overridePatientId }) {
                         {
                             bandId:
                                 BAND_ID,
+                            patientId:
+                                patientId,
                         }
                     );
 
@@ -1049,6 +1089,9 @@ export default function MyHealthPage({ overridePatientId }) {
                     response.data
                         ?.success
                 ) {
+                    stopLocationWatcher();
+                    setGpsTrackingActive(false);
+
                     setMonitoringActive(
                         false
                     );
@@ -1182,6 +1225,9 @@ export default function MyHealthPage({ overridePatientId }) {
                 status ===
                 "SESSION_COMPLETE"
             ) {
+                stopLocationWatcher();
+                setGpsTrackingActive(false);
+
                 setMonitoringActive(
                     false
                 );
@@ -1213,6 +1259,9 @@ export default function MyHealthPage({ overridePatientId }) {
                 status ===
                 "SESSION_STOPPED"
             ) {
+                stopLocationWatcher();
+                setGpsTrackingActive(false);
+
                 setMonitoringActive(
                     false
                 );
@@ -1595,6 +1644,115 @@ export default function MyHealthPage({ overridePatientId }) {
     // BLE EMERGENCY HANDLER
     // ============================================================
 
+    // ============================================================
+    // GPS PERMISSION & WATCHER LIFECYCLE
+    // ============================================================
+
+    const syncLocationToBackend = async (loc, { force = false } = {}) => {
+        if (!loc || !patientId) return;
+        const now = Date.now();
+        if (!force && now - lastLocationSyncRef.current < 12000) {
+            return;
+        }
+        lastLocationSyncRef.current = now;
+        try {
+            await api.post("/vitals/location", {
+                patientId,
+                bandId: BAND_ID,
+                latitude: loc.latitude,
+                longitude: loc.longitude,
+                accuracyMeters: loc.accuracyMeters,
+                timestamp: loc.timestamp,
+                source: loc.source || "browser-geolocation",
+            });
+        } catch {
+            // Do not crash monitoring if offline or transient network failure occurs
+        }
+    };
+
+    const beginGpsTracking = async ({ forceSync = false } = {}) => {
+        if (!isGeolocationSupported()) {
+            setGpsPermissionState("unsupported");
+            setGpsTrackingActive(false);
+            setGpsError(
+                "Browser geolocation is not supported on this device. Emergency alerts will mark location as unavailable."
+            );
+            return false;
+        }
+
+        setGpsChecking(true);
+        setGpsError("");
+
+        const singleResult = await requestSingleLocationFix({ timeout: 8000 });
+        setGpsChecking(false);
+
+        if (singleResult.ok && singleResult.location) {
+            setGpsPermissionState("granted");
+            setGpsLocation(singleResult.location);
+            syncLocationToBackend(singleResult.location, { force: forceSync });
+        } else if (singleResult.code === "PERMISSION_DENIED") {
+            setGpsPermissionState("denied");
+            setGpsTrackingActive(false);
+            setGpsError(singleResult.message);
+            return false;
+        } else {
+            setGpsError(singleResult.message || "Waiting for GPS lock...");
+        }
+
+        setGpsTrackingActive(true);
+        startLocationWatcher({
+            onUpdate: (loc) => {
+                setGpsPermissionState("granted");
+                setGpsTrackingActive(true);
+                setGpsError("");
+                setGpsLocation(loc);
+                syncLocationToBackend(loc);
+            },
+            onError: (err) => {
+                if (err.code === "PERMISSION_DENIED") {
+                    setGpsPermissionState("denied");
+                    setGpsTrackingActive(false);
+                }
+                setGpsError(err.message);
+            },
+            onPermissionRevoked: () => {
+                setGpsPermissionState("denied");
+                setGpsTrackingActive(false);
+                setGpsError(
+                    "Location permission was revoked in browser settings. Emergency alerts cannot share live GPS until re-enabled."
+                );
+            },
+        });
+
+        return true;
+    };
+
+    useEffect(() => {
+        let mounted = true;
+        queryLocationPermissionState().then((state) => {
+            if (!mounted) return;
+            setGpsPermissionState(state);
+            if (state === "denied") {
+                setGpsTrackingActive(false);
+                setGpsError(
+                    "Location permission is denied. Enable it in browser settings to include GPS coordinates in emergency alerts."
+                );
+            }
+        });
+
+        return () => {
+            mounted = false;
+            stopLocationWatcher();
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!monitoringActive) {
+            stopLocationWatcher();
+            queueMicrotask(() => setGpsTrackingActive(false));
+        }
+    }, [monitoringActive]);
+
     const handleBleEmergency =
         async (
             emergency
@@ -1607,6 +1765,15 @@ export default function MyHealthPage({ overridePatientId }) {
                 "Emergency event received from the MedJarvis Band."
             );
 
+            let trackedLoc = getLatestTrackedLocation() || gpsLocation;
+            if (!trackedLoc && isGeolocationSupported() && gpsPermissionState !== "denied") {
+                const quickFix = await requestSingleLocationFix({ timeout: 3500 });
+                if (quickFix.ok) {
+                    trackedLoc = quickFix.location;
+                    setGpsLocation(quickFix.location);
+                }
+            }
+
             try {
                 await api.post(
                     "/emergency",
@@ -1615,6 +1782,17 @@ export default function MyHealthPage({ overridePatientId }) {
                         bandId:
                             emergency.bandId ||
                             BAND_ID,
+                        ...(trackedLoc
+                            ? {
+                                  latitude: trackedLoc.latitude,
+                                  longitude: trackedLoc.longitude,
+                                  gpsAccuracy: trackedLoc.accuracyMeters,
+                                  gpsCapturedAt: trackedLoc.timestamp,
+                                  locationSource: trackedLoc.source,
+                              }
+                            : {
+                                  locationStatus: "UNAVAILABLE",
+                              }),
                     }
                 );
             } catch (
@@ -1648,6 +1826,7 @@ export default function MyHealthPage({ overridePatientId }) {
         }
 
         return () => {
+            stopLocationWatcher();
             disconnectMedJarvisBand().catch(
                 (error) =>
                     console.warn(
@@ -2218,6 +2397,79 @@ export default function MyHealthPage({ overridePatientId }) {
                     {patientId &&
                         !loading && (
                             <>
+                                {/* ==================================================
+                                    EMERGENCY GPS LOCATION READINESS
+                                ================================================== */}
+
+                                <section className="shrink-0 rounded-2xl border border-[#E8E0D5] dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+                                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                                        <div className="flex items-start gap-2.5">
+                                            <div
+                                                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                                                    gpsTrackingActive && gpsLocation
+                                                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                                        : gpsPermissionState === "denied"
+                                                          ? "bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-300"
+                                                          : "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                                                }`}
+                                            >
+                                                {gpsPermissionState === "denied" ? (
+                                                    <AlertTriangle size={16} />
+                                                ) : (
+                                                    <MapPin size={16} />
+                                                )}
+                                            </div>
+                                            <div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <h3 className="text-sm font-semibold text-gray-900 dark:text-slate-100">
+                                                        Emergency GPS Location
+                                                    </h3>
+                                                    <span
+                                                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                            gpsTrackingActive && gpsLocation
+                                                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+                                                                : gpsPermissionState === "denied"
+                                                                  ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200"
+                                                                  : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                                        }`}
+                                                    >
+                                                        {gpsLocation
+                                                            ? classifyClientLocation(gpsLocation).label
+                                                            : gpsPermissionState === "denied"
+                                                              ? "Permission Denied"
+                                                              : gpsPermissionState === "unsupported"
+                                                                ? "Unsupported"
+                                                                : gpsTrackingActive
+                                                                  ? "Acquiring Fix..."
+                                                                  : "Not Active"}
+                                                    </span>
+                                                </div>
+                                                <p className="mt-0.5 text-xs text-gray-600 dark:text-slate-400">
+                                                    {gpsError
+                                                        ? gpsError
+                                                        : gpsLocation
+                                                          ? `Coords: ${gpsLocation.latitude.toFixed(5)}, ${gpsLocation.longitude.toFixed(5)} · Updated ${new Date(gpsLocation.timestamp).toLocaleTimeString()}. Shared only during active emergency alerts.`
+                                                          : "Allow browser location so emergency contacts and ambulance dispatch receive your coordinates if a fall or emergency occurs."}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            disabled={gpsChecking || gpsPermissionState === "unsupported"}
+                                            onClick={() => beginGpsTracking({ forceSync: true })}
+                                            className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#D8E2DC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#12384A] dark:text-slate-200 transition hover:bg-[#EDF2F0] dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                            <MapPin size={14} />
+                                            {gpsChecking
+                                                ? "Checking GPS..."
+                                                : gpsLocation
+                                                  ? "Refresh GPS"
+                                                  : "Enable Location"}
+                                        </button>
+                                    </div>
+                                </section>
+
                                 {/* ==================================================
                                     HEALTH MONITORING
                                 ================================================== */}

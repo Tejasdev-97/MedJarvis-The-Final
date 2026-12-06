@@ -22,6 +22,11 @@ export const dashboardMenus = {
         {
             label: "Dashboard",
             icon: LayoutDashboard,
+            path: "/dashboard",
+        },
+        {
+            label: "My Health",
+            icon: HeartPulse,
             path: "/my-health",
         },
         {
@@ -141,7 +146,7 @@ export const dashboardMenus = {
         {
             label: "Emergency Cases",
             icon: Ambulance,
-            path: "/emergency",
+            path: "/emergency-cases",
         },
         {
             label: "Settings",
@@ -159,7 +164,7 @@ export const dashboardMenus = {
         {
             label: "Staff Profiles",
             icon: Users,
-            path: "/users",
+            path: "/staff",
         },
         {
             label: "My Patients",
@@ -193,6 +198,11 @@ export const dashboardMenus = {
             label: "Manage Profiles",
             icon: Users,
             path: "/users",
+        },
+        {
+            label: "Audit & Activity",
+            icon: Activity,
+            path: "/audit-activity",
         },
         {
             label: "Settings",

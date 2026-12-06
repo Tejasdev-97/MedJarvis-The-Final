@@ -5,7 +5,15 @@ import Profile from "../models/Profile.js";
 import DoctorVisit from "../models/DoctorVisit.js";
 import Prescription from "../models/Prescription.js";
 import VitalReading from "../models/VitalReading.js";
+import ExternalRecord from "../models/ExternalRecord.js";
 import createAuditLog from "../utils/createAuditLog.js";
+import { calculateAge } from "../utils/dateUtils.js";
+import mongoose from "mongoose";
+import { grantEmergencyAccess } from "./emergencyAccessController.js";
+import {
+    getActiveEmergencyPolicy,
+    handleExpiredEmergencyGrant,
+} from "../services/emergencyPolicyService.js";
 
 // ============================================================
 // Access Grant Controller
@@ -22,6 +30,114 @@ import createAuditLog from "../utils/createAuditLog.js";
 //   getPendingRequests     — Patient: pending access requests awaiting decision
 //   getAccessLedger        — Patient: full history of who accessed their data
 // ============================================================
+
+// Allowed provider roles for Patient QR direct consent (Workflow B)
+const PROVIDER_QR_ELIGIBLE_ROLES = [
+    "Doctor",
+    "Hospital Manager",
+    "Health Worker",
+];
+
+async function resolveVerifiedProviderProfile(providerId) {
+    if (!providerId || !mongoose.Types.ObjectId.isValid(providerId)) {
+        return { error: "Invalid provider QR code (bad provider ID).", status: 400 };
+    }
+
+    const provider = await Profile.findById(providerId)
+        .populate("hospitalRef", "name city state")
+        .select("displayName role hospital hospitalRef employeeId profileStatus")
+        .lean();
+
+    if (!provider) {
+        return { error: "Provider account not found.", status: 404 };
+    }
+
+    if (provider.profileStatus === "Inactive") {
+        return { error: "Provider account is inactive.", status: 403 };
+    }
+
+    if (!PROVIDER_QR_ELIGIBLE_ROLES.includes(provider.role)) {
+        return {
+            error: "Scanned QR does not belong to an eligible healthcare provider.",
+            status: 403,
+        };
+    }
+
+    return {
+        provider: {
+            _id: provider._id,
+            providerId: provider._id,
+            displayName: provider.displayName,
+            role: provider.role,
+            hospital: provider.hospitalRef?.name || provider.hospital || "",
+            employeeId: provider.employeeId || "",
+        },
+    };
+}
+
+async function applyExternalRecordAllowlist(scopes, externalRecordIds, patientId) {
+    if (!scopes.includes("EXTERNAL_RECORDS")) {
+        return { scopes, externalRecordIds: [] };
+    }
+
+    if (!Array.isArray(externalRecordIds) || externalRecordIds.length === 0) {
+        return {
+            scopes: scopes.filter((s) => s !== "EXTERNAL_RECORDS"),
+            externalRecordIds: [],
+        };
+    }
+
+    const validIds = [];
+    for (const rawId of externalRecordIds) {
+        if (!mongoose.Types.ObjectId.isValid(rawId)) continue;
+        const rec = await ExternalRecord.findById(rawId)
+            .select("patient isDeleted")
+            .lean();
+        if (!rec || rec.isDeleted) continue;
+        if (rec.patient.toString() !== patientId.toString()) continue;
+        validIds.push(rec._id);
+    }
+
+    if (validIds.length === 0) {
+        return {
+            scopes: scopes.filter((s) => s !== "EXTERNAL_RECORDS"),
+            externalRecordIds: [],
+        };
+    }
+
+    return { scopes, externalRecordIds: validIds };
+}
+
+// Allowed non-emergency, non-admin data categories for patient consent
+export const PATIENT_SELECTABLE_SCOPES = [
+    "PROFILE",
+    "MEDICAL_HISTORY",
+    "PRESCRIPTIONS",
+    "VITALS",
+    "VISIT_NOTES",
+    "MONITORING",
+    "ALLERGIES",
+    "EXTERNAL_RECORDS",
+    "AI_SUMMARY",
+];
+
+function sanitizePatientScopes(scopes) {
+    if (!Array.isArray(scopes)) {
+        return { valid: false, message: "scopes must be a non-empty array." };
+    }
+    const deduped = [...new Set(scopes.map((s) => String(s || "").trim()).filter(Boolean))];
+    if (deduped.length === 0) {
+        return { valid: false, message: "At least one valid data category is required." };
+    }
+    const invalid = deduped.filter((s) => !PATIENT_SELECTABLE_SCOPES.includes(s));
+    if (invalid.length > 0) {
+        return {
+            valid: false,
+            message: `Invalid or restricted scope(s): ${invalid.join(", ")}.`,
+        };
+    }
+    return { valid: true, scopes: deduped };
+}
 
 // ──────────────────────────────────────────────────────────────
 // REQUEST ACCESS
@@ -42,6 +158,25 @@ export const requestAccess = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "patientId, purpose, and scopes are required.",
+            });
+        }
+
+        const scopeCheck = sanitizePatientScopes(scopes);
+        if (!scopeCheck.valid) {
+            return res.status(400).json({
+                success: false,
+                message: scopeCheck.message,
+            });
+        }
+
+        const parsedDuration =
+            durationHours !== undefined && durationHours !== null && durationHours !== ""
+                ? Number(durationHours)
+                : null;
+        if (parsedDuration !== null && (Number.isNaN(parsedDuration) || parsedDuration < 0 || parsedDuration > 8760)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid durationHours value.",
             });
         }
 
@@ -72,18 +207,20 @@ export const requestAccess = async (req, res) => {
             });
         }
 
-        const expiresAt = durationHours
-            ? new Date(Date.now() + durationHours * 60 * 60 * 1000)
-            : null;
+        const expiresAt =
+            parsedDuration && parsedDuration > 0
+                ? new Date(Date.now() + parsedDuration * 60 * 60 * 1000)
+                : null;
 
         const grant = await AccessGrant.create({
             patient: patientId,
             provider: req.user.profileId,
             providerRole: req.user.role,
             facility: provider?.hospital || "",
-            purpose,
-            scopes,
-            requestMessage: requestMessage || "",
+            purpose: String(purpose).trim(),
+            requestedScopes: scopeCheck.scopes,
+            scopes: scopeCheck.scopes,
+            requestMessage: requestMessage ? String(requestMessage).trim() : "",
             consentMethod: "DOCTOR_REQUEST",
             status: "PENDING",
             expiresAt,
@@ -119,7 +256,7 @@ export const requestAccess = async (req, res) => {
 export const approveAccess = async (req, res) => {
     try {
         const { grantId } = req.params;
-        const { scopes, durationHours } = req.body;
+        const { scopes, durationHours, externalRecordIds } = req.body;
 
         // Resolve patient from logged-in Patient profile
         const profile = await Profile.findById(req.user.profileId)
@@ -143,20 +280,75 @@ export const approveAccess = async (req, res) => {
             });
         }
 
-        grant.status = "ACTIVE";
-        grant.grantedAt = new Date();
-        grant.consentMethod = "DOCTOR_REQUEST";
+        const originalRequested =
+            grant.requestedScopes?.length > 0
+                ? grant.requestedScopes
+                : grant.scopes;
 
-        // Patient may narrow scopes at approval time
-        if (scopes?.length) {
-            grant.scopes = scopes;
+        if (!grant.requestedScopes?.length) {
+            grant.requestedScopes = originalRequested;
+        }
+
+        // Patient may narrow scopes at approval time, but cannot expand
+        // beyond requestedScopes or grant ALL / EMERGENCY_BASIC.
+        if (scopes !== undefined) {
+            const scopeCheck = sanitizePatientScopes(scopes);
+            if (!scopeCheck.valid) {
+                return res.status(400).json({
+                    success: false,
+                    message: scopeCheck.message,
+                });
+            }
+
+            const unrequested = scopeCheck.scopes.filter(
+                (s) => !originalRequested.includes(s)
+            );
+            if (unrequested.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Cannot approve unrequested scope(s): ${unrequested.join(", ")}.`,
+                });
+            }
+
+            grant.scopes = scopeCheck.scopes;
+        } else {
+            const baseCheck = sanitizePatientScopes(originalRequested);
+            if (!baseCheck.valid) {
+                return res.status(400).json({
+                    success: false,
+                    message: baseCheck.message,
+                });
+            }
+            grant.scopes = baseCheck.scopes;
         }
 
         if (durationHours) {
-            grant.expiresAt = new Date(
-                Date.now() + durationHours * 60 * 60 * 1000
-            );
+            const parsedHours = Number(durationHours);
+            if (!Number.isNaN(parsedHours) && parsedHours > 0 && parsedHours <= 8760) {
+                grant.expiresAt = new Date(
+                    Date.now() + parsedHours * 60 * 60 * 1000
+                );
+            }
         }
+
+        const allowlistResult = await applyExternalRecordAllowlist(
+            grant.scopes,
+            externalRecordIds,
+            profile.patient
+        );
+        grant.scopes = allowlistResult.scopes;
+        grant.externalRecordIds = allowlistResult.externalRecordIds;
+
+        if (!grant.scopes.length) {
+            return res.status(400).json({
+                success: false,
+                message: "At least one valid permission or document must be selected to approve access.",
+            });
+        }
+
+        grant.status = "ACTIVE";
+        grant.grantedAt = new Date();
+        grant.consentMethod = "DOCTOR_REQUEST";
 
         await grant.save();
 
@@ -169,6 +361,9 @@ export const approveAccess = async (req, res) => {
             actionCategory: "CONSENT_GRANTED",
             accessGrantId: grant._id,
             dataCategories: grant.scopes,
+            details: grant.externalRecordIds?.length
+                ? `External record IDs approved: ${grant.externalRecordIds.join(", ")}`
+                : "",
             result: "SUCCESS",
             ipAddress: req.ip || "",
         });
@@ -389,67 +584,9 @@ export const useConsentPin = async (req, res) => {
 
 // ──────────────────────────────────────────────────────────────
 // EMERGENCY BREAK-GLASS ACCESS
-// Ambulance Staff only. Creates EMERGENCY grant with minimal scope.
+// Delegates to policy-enforced grantEmergencyAccess controller.
 // ──────────────────────────────────────────────────────────────
-export const emergencyAccess = async (req, res) => {
-    try {
-        const { patientId, emergencyReason } = req.body;
-
-        if (!patientId || !emergencyReason) {
-            return res.status(400).json({
-                success: false,
-                message: "patientId and emergencyReason are required.",
-            });
-        }
-
-        const patient = await Patient.findById(patientId).lean();
-        if (!patient) {
-            return res.status(404).json({ success: false, message: "Patient not found." });
-        }
-
-        const provider = await Profile.findById(req.user.profileId).lean();
-
-        const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000); // 2 hours
-
-        const grant = await AccessGrant.create({
-            patient: patientId,
-            provider: req.user.profileId,
-            providerRole: req.user.role,
-            facility: provider?.hospital || "AMBULANCE",
-            purpose: "EMERGENCY",
-            scopes: ["EMERGENCY_BASIC", "ALLERGIES", "PROFILE"],
-            consentMethod: "EMERGENCY_BREAK_GLASS",
-            status: "EMERGENCY",
-            isEmergency: true,
-            emergencyReason,
-            grantedAt: new Date(),
-            expiresAt,
-        });
-
-        await createAuditLog({
-            user: req.user.accountId,
-            patient: patientId,
-            action: `EMERGENCY_ACCESS: ${emergencyReason}`,
-            profile: req.user.profileId,
-            role: req.user.role,
-            actionCategory: "EMERGENCY_ACCESS",
-            accessGrantId: grant._id,
-            isEmergency: true,
-            emergencyReason,
-            dataCategories: ["EMERGENCY_BASIC"],
-            result: "SUCCESS",
-            ipAddress: req.ip || "",
-        });
-
-        res.status(201).json({
-            success: true,
-            message: "Emergency access granted. Patient will be notified.",
-            data: grant,
-        });
-    } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
-    }
-};
+export const emergencyAccess = grantEmergencyAccess;
 
 // ──────────────────────────────────────────────────────────────
 // GET MY PATIENTS  (provider)
@@ -477,12 +614,13 @@ export const getMyPatients = async (req, res) => {
             }
 
             const patients = await Patient.find(filter)
-                .select("firstName lastName medJarvisId dateOfBirth gender phone bloodGroup createdAt")
+                .select("firstName lastName medJarvisId dateOfBirth age gender phone bloodGroup createdAt")
                 .sort({ createdAt: -1 })
                 .lean();
 
             const data = patients.map((p) => ({
                 ...p,
+                age: p.dateOfBirth ? calculateAge(p.dateOfBirth) : null,
                 isConsented: true,
                 hasActiveAccess: true,
                 grantId: "SUPER_ADMIN",
@@ -495,10 +633,16 @@ export const getMyPatients = async (req, res) => {
             return res.json({ success: true, count: data.length, data });
         }
 
-        // 1. Fetch active grants map for provider
+        // 1. Fetch active grants map for provider (normal ACTIVE + enabled EMERGENCY)
+        const emergencyPolicy = await getActiveEmergencyPolicy();
+        const canUseEmergency =
+            Boolean(emergencyPolicy?.enabled) &&
+            Array.isArray(emergencyPolicy.allowedRoles) &&
+            emergencyPolicy.allowedRoles.includes(req.user.role);
+
         const activeGrants = await AccessGrant.find({
             provider: providerProfileId,
-            status: { $in: ["ACTIVE", "EMERGENCY"] },
+            status: canUseEmergency ? { $in: ["ACTIVE", "EMERGENCY"] } : "ACTIVE",
             $or: [
                 { expiresAt: null },
                 { expiresAt: { $gt: now } },
@@ -558,7 +702,7 @@ export const getMyPatients = async (req, res) => {
         }
 
         const patients = await Patient.find(queryFilter)
-            .select("firstName lastName medJarvisId dateOfBirth gender phone bloodGroup createdAt")
+            .select("firstName lastName medJarvisId dateOfBirth age gender phone bloodGroup createdAt")
             .sort({ createdAt: -1 })
             .lean();
 
@@ -568,10 +712,13 @@ export const getMyPatients = async (req, res) => {
             const hasActiveAccess = Boolean(activeGrant);
             return {
                 ...patient,
+                age: patient.dateOfBirth ? calculateAge(patient.dateOfBirth) : null,
                 isConsented: hasActiveAccess,
                 hasActiveAccess: hasActiveAccess,
+                isEmergency: Boolean(activeGrant?.isEmergency && activeGrant?.status === "EMERGENCY"),
                 grantId: activeGrant ? activeGrant._id : null,
                 scopes: activeGrant ? activeGrant.scopes : [],
+                emergencyCategories: activeGrant?.emergencyCategories || [],
                 grantedAt: activeGrant ? activeGrant.grantedAt : null,
                 expiresAt: activeGrant ? activeGrant.expiresAt : null,
                 purpose: activeGrant ? activeGrant.purpose : "",
@@ -762,5 +909,356 @@ export const setupConsentPin = async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ──────────────────────────────────────────────────────────────
+// GET EXTERNAL RECORDS FOR GRANT  (Patient only)
+//
+// Called by the Privacy Center when a patient is about to
+// approve a PENDING grant that includes EXTERNAL_RECORDS scope.
+// Returns all of the patient's own non-deleted external records
+// so they can choose which documents to share.
+//
+// Route: GET /api/access-grants/:grantId/external-records
+// ──────────────────────────────────────────────────────────────
+export const getExternalRecordsForGrant = async (req, res) => {
+    try {
+        const { grantId } = req.params;
+
+        const profile = await Profile.findById(req.user.profileId)
+            .select("patient")
+            .lean();
+
+        if (!profile?.patient) {
+            return res.status(404).json({
+                success: false,
+                message: "Patient profile not linked.",
+            });
+        }
+
+        const grant = await AccessGrant.findById(grantId).lean();
+
+        if (!grant) {
+            return res.status(404).json({ success: false, message: "Grant not found." });
+        }
+
+        // Safety checks: grant must belong to this patient and be PENDING
+        if (grant.patient.toString() !== profile.patient.toString()) {
+            return res.status(403).json({ success: false, message: "Not your data." });
+        }
+
+        if (grant.status !== "PENDING") {
+            return res.status(400).json({
+                success: false,
+                message: `Grant is ${grant.status}, not PENDING.`,
+            });
+        }
+
+        // Return all of this patient's non-deleted records for selection
+        const records = await ExternalRecord.find({
+            patient: profile.patient,
+            isDeleted: false,
+        })
+            .select("title recordType facilityName recordDate isVerified documentMimeType fileSize originalFileName")
+            .sort({ recordDate: -1 })
+            .lean();
+
+        res.json({ success: true, data: records });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ──────────────────────────────────────────────────────────────
+// WORKFLOW B: RESOLVE PROVIDER FOR QR  (Patient only)
+// Verifies scanned QR providerId against active DB Profile.
+// Route: GET /api/access-grants/provider/:providerId
+// ──────────────────────────────────────────────────────────────
+export const resolveProviderForQr = async (req, res) => {
+    try {
+        const result = await resolveVerifiedProviderProfile(req.params.providerId);
+        if (result.error) {
+            return res.status(result.status).json({
+                success: false,
+                message: result.error,
+            });
+        }
+        return res.json({
+            success: true,
+            data: result.provider,
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ──────────────────────────────────────────────────────────────
+// WORKFLOW B: GRANT ACCESS VIA PROVIDER QR  (Patient only)
+// Patient scans Doctor / Hospital Manager QR and confirms consent.
+// Patient identity comes strictly from JWT profile; provider details
+// come strictly from DB verification.
+// Route: POST /api/access-grants/grant-via-qr
+// ──────────────────────────────────────────────────────────────
+export const grantViaProviderQr = async (req, res) => {
+    try {
+        const {
+            providerId,
+            purpose = "In-person medical consultation",
+            scopes,
+            durationHours = 24,
+            externalRecordIds = [],
+        } = req.body;
+
+        // 1. Resolve patient from authenticated JWT profile only
+        const patientProfile = await Profile.findById(req.user.profileId)
+            .select("patient")
+            .lean();
+
+        if (!patientProfile?.patient) {
+            return res.status(404).json({
+                success: false,
+                message: "Patient profile is not linked to a patient record.",
+            });
+        }
+        const patientId = patientProfile.patient;
+
+        // 2. Verify provider strictly against DB Profile
+        const providerCheck = await resolveVerifiedProviderProfile(providerId);
+        if (providerCheck.error) {
+            return res.status(providerCheck.status).json({
+                success: false,
+                message: providerCheck.error,
+            });
+        }
+        const verifiedProvider = providerCheck.provider;
+
+        // 3. Validate scopes (reject empty, invalid, ALL, EMERGENCY_BASIC)
+        const scopeCheck = sanitizePatientScopes(scopes);
+        if (!scopeCheck.valid) {
+            return res.status(400).json({
+                success: false,
+                message: scopeCheck.message,
+            });
+        }
+
+        // 4. Validate durationHours
+        const parsedDuration = Number(durationHours);
+        if (
+            Number.isNaN(parsedDuration) ||
+            parsedDuration <= 0 ||
+            parsedDuration > 8760
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "durationHours must be between 1 and 8760 hours.",
+            });
+        }
+
+        // 5. Mark any expired active grants as EXPIRED, then prevent duplicates
+        const now = new Date();
+        await AccessGrant.updateMany(
+            {
+                patient: patientId,
+                provider: verifiedProvider._id,
+                status: "ACTIVE",
+                expiresAt: { $ne: null, $lte: now },
+            },
+            { $set: { status: "EXPIRED" } }
+        );
+
+        const existingActive = await AccessGrant.findOne({
+            patient: patientId,
+            provider: verifiedProvider._id,
+            status: "ACTIVE",
+            $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+        }).lean();
+
+        if (existingActive) {
+            return res.status(409).json({
+                success: false,
+                message:
+                    "This provider already has active access to your records. Revoke it first if you wish to change permissions.",
+            });
+        }
+
+        // 6. Apply optional external-record allowlist if EXTERNAL_RECORDS selected
+        const allowlistResult = await applyExternalRecordAllowlist(
+            scopeCheck.scopes,
+            externalRecordIds,
+            patientId
+        );
+
+        if (!allowlistResult.scopes.length) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    "Select at least one data category (or select external documents when sharing External Records).",
+            });
+        }
+
+        const cleanPurpose = String(purpose || "").trim() || "In-person medical consultation";
+        const expiresAt = new Date(Date.now() + parsedDuration * 60 * 60 * 1000);
+
+        const grant = await AccessGrant.create({
+            patient: patientId,
+            provider: verifiedProvider._id,
+            providerRole: verifiedProvider.role,
+            facility: verifiedProvider.hospital,
+            purpose: cleanPurpose,
+            requestedScopes: allowlistResult.scopes,
+            scopes: allowlistResult.scopes,
+            externalRecordIds: allowlistResult.externalRecordIds,
+            consentMethod: "PATIENT_QR",
+            status: "ACTIVE",
+            grantedAt: now,
+            expiresAt,
+        });
+
+        await createAuditLog({
+            user: req.user.accountId,
+            patient: patientId,
+            action: "CONSENT_GRANTED",
+            profile: req.user.profileId,
+            role: req.user.role,
+            facility: verifiedProvider.hospital,
+            actionCategory: "CONSENT_GRANTED",
+            accessGrantId: grant._id,
+            consentMethod: "PATIENT_QR",
+            purpose: cleanPurpose,
+            dataCategories: grant.scopes,
+            details: `Patient-initiated QR consent granted to ${verifiedProvider.displayName} (${verifiedProvider.role})`,
+            result: "SUCCESS",
+            ipAddress: req.ip || "",
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: `Access granted to ${verifiedProvider.displayName}.`,
+            data: grant,
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ──────────────────────────────────────────────────────────────
+// GET PATIENT ACCESS STATUS FOR LOGGED-IN PROVIDER
+// Returns non-clinical permission status (granted scopes, expiry,
+// pending request state) so PatientSummaryPage can render only the
+// approved clinical categories even when PROFILE is deselected.
+// Route: GET /api/access-grants/patient-status/:patientId
+// ──────────────────────────────────────────────────────────────
+export const getPatientAccessStatus = async (req, res) => {
+    try {
+        const { patientId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(patientId)) {
+            return res.status(400).json({ success: false, message: "Invalid patient ID." });
+        }
+
+        if (req.user.role === "Super Admin") {
+            return res.json({
+                success: true,
+                data: {
+                    hasActiveAccess: true,
+                    status: "ACTIVE",
+                    grantId: "SUPER_ADMIN",
+                    scopes: ["ALL"],
+                    requestedScopes: ["ALL"],
+                    consentMethod: "SUPER_ADMIN",
+                    hasPendingRequest: false,
+                },
+            });
+        }
+
+        const now = new Date();
+        const activeGrant = await AccessGrant.findOne({
+            patient: patientId,
+            provider: req.user.profileId,
+            status: "ACTIVE",
+            $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+        })
+            .sort({ grantedAt: -1 })
+            .lean();
+
+        if (activeGrant) {
+            return res.json({
+                success: true,
+                data: {
+                    hasActiveAccess: true,
+                    status: "ACTIVE",
+                    grantId: activeGrant._id,
+                    scopes: activeGrant.scopes || [],
+                    requestedScopes: activeGrant.requestedScopes || activeGrant.scopes || [],
+                    consentMethod: activeGrant.consentMethod,
+                    grantedAt: activeGrant.grantedAt,
+                    expiresAt: activeGrant.expiresAt,
+                    externalRecordIds: activeGrant.externalRecordIds || [],
+                    hasPendingRequest: false,
+                },
+            });
+        }
+
+        const emergencyGrant = await AccessGrant.findOne({
+            patient: patientId,
+            provider: req.user.profileId,
+            status: "EMERGENCY",
+            isEmergency: true,
+        })
+            .sort({ requestedAt: -1 });
+
+        if (emergencyGrant) {
+            if (emergencyGrant.expiresAt && new Date(emergencyGrant.expiresAt) <= now) {
+                await handleExpiredEmergencyGrant(emergencyGrant, {
+                    accountId: req.user.accountId,
+                    profileId: req.user.profileId,
+                    role: req.user.role,
+                    ip: req.ip || "",
+                });
+            } else {
+                const policy = await getActiveEmergencyPolicy();
+                if (policy?.enabled && policy.allowedRoles?.includes(req.user.role)) {
+                    return res.json({
+                        success: true,
+                        data: {
+                            hasActiveAccess: true,
+                            status: "EMERGENCY",
+                            grantId: emergencyGrant._id,
+                            scopes: emergencyGrant.scopes || ["EMERGENCY_BASIC"],
+                            emergencyCategories: emergencyGrant.emergencyCategories || [],
+                            emergencyReason: emergencyGrant.emergencyReason || "",
+                            requestedScopes: emergencyGrant.requestedScopes || emergencyGrant.scopes,
+                            consentMethod: emergencyGrant.consentMethod,
+                            grantedAt: emergencyGrant.grantedAt,
+                            expiresAt: emergencyGrant.expiresAt,
+                            hasPendingRequest: false,
+                        },
+                    });
+                }
+            }
+        }
+
+        const pendingGrant = await AccessGrant.findOne({
+            patient: patientId,
+            provider: req.user.profileId,
+            status: "PENDING",
+        })
+            .sort({ requestedAt: -1 })
+            .lean();
+
+        return res.json({
+            success: true,
+            data: {
+                hasActiveAccess: false,
+                status: pendingGrant ? "PENDING" : "NONE",
+                grantId: null,
+                scopes: [],
+                requestedScopes: pendingGrant?.requestedScopes || pendingGrant?.scopes || [],
+                hasPendingRequest: Boolean(pendingGrant),
+                pendingGrantId: pendingGrant?._id || null,
+            },
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
     }
 };

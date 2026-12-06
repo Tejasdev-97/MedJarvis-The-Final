@@ -99,13 +99,35 @@ export async function saveVisit(req, res) {
             });
         }
 
+        const cleanComplaint = String(chiefComplaint || "").trim();
+        const cleanNotes = String(clinicalNotes || "").trim();
+        const cleanTranscript = String(rawTranscript || "").trim();
+
+        // Prevent rapid duplicate visit submissions (within 10 seconds)
+        const tenSecondsAgo = new Date(Date.now() - 10 * 1000);
+        const duplicate = await DoctorVisit.findOne({
+            patient: patientId,
+            doctor: req.user.profileId,
+            chiefComplaint: cleanComplaint,
+            clinicalNotes: cleanNotes,
+            createdAt: { $gte: tenSecondsAgo },
+        }).lean();
+
+        if (duplicate) {
+            return res.status(409).json({
+                success: false,
+                message: "Duplicate visit submission detected.",
+                data: duplicate,
+            });
+        }
+
         const visit = await DoctorVisit.create({
             patient: patientId,
             doctor: req.user.profileId,
-            rawTranscript: rawTranscript || "",
-            chiefComplaint: chiefComplaint || "",
+            rawTranscript: cleanTranscript,
+            chiefComplaint: cleanComplaint,
             symptoms: Array.isArray(symptoms) ? symptoms : [],
-            clinicalNotes: clinicalNotes || "",
+            clinicalNotes: cleanNotes,
             followUpDate: followUpDate || null,
             source: source || "MANUAL",
             confirmedAt: new Date(),

@@ -1,0 +1,24 @@
+{
+  "name": "MedJarvis — Rural Health Intelligence",
+  "short_name": "MedJarvis",
+  "description": "AI-powered digital healthcare platform connecting patients, doctors, hospitals, health workers, and emergency responders.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FDF3E0",
+  "theme_color": "#2D6A4F",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
+

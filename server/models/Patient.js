@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { calculateAge } from "../utils/dateUtils.js";
 
 const patientSchema = new mongoose.Schema(
     {
@@ -23,7 +24,14 @@ const patientSchema = new mongoose.Schema(
 
         age: {
             type: Number,
-            required: true,
+            required: false,
+            get: function () {
+                if (this.dateOfBirth) {
+                    const computed = calculateAge(this.dateOfBirth);
+                    if (computed !== null && !isNaN(computed)) return computed;
+                }
+                return null;
+            },
         },
 
         gender: {
@@ -174,7 +182,18 @@ const patientSchema = new mongoose.Schema(
     },
     {
         timestamps: true,
+        toJSON: { getters: true, virtuals: true },
+        toObject: { getters: true, virtuals: true },
     }
 );
+
+patientSchema.pre("save", function (next) {
+    if (this.dateOfBirth) {
+        this.age = calculateAge(this.dateOfBirth);
+    } else {
+        this.age = null;
+    }
+    next();
+});
 
 export default mongoose.model("Patient", patientSchema);

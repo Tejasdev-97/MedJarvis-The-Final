@@ -8,6 +8,7 @@ import HealthCard from "../models/HealthCard.js";
 import Profile from "../models/Profile.js";
 
 import generateQRCode from "../utils/generateQRCode.js";
+import { filterPatientRecordForEmergency } from "../services/emergencyPolicyService.js";
 
 const findMedJarvisLogo = () => {
     try {
@@ -166,7 +167,7 @@ const drawMedJarvisLogoFallback = (doc, x, y) => {
         );
 
     doc.font("Helvetica")
-        .fontSize(7.2)
+        .fontSize(8)
         .fillColor("#D8E9DE")
         .text(
             "Rural Health Intelligence",
@@ -223,8 +224,18 @@ export const generateHealthCard = async (req, res) => {
 
 export const getHealthCard = async (req, res) => {
     try {
-        const patient = await Patient.findById(
-            req.params.id
+        if (req.accessType === "EMERGENCY") {
+            const cats = req.emergencyCategories || req.accessGrant?.emergencyCategories || [];
+            if (cats.length > 0 && !cats.includes("PATIENT_IDENTITY")) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Emergency policy does not include Patient Identity for Health Card access.",
+                });
+            }
+        }
+
+        const patient = await Patient.findById(req.params.id).select(
+            "firstName lastName medJarvisId dateOfBirth age gender bloodGroup village emergencyContact address phone status healthCardVersion _id"
         );
 
         if (!patient) {
@@ -252,9 +263,19 @@ export const getHealthCard = async (req, res) => {
             });
         }
 
+        const responsePatient =
+            req.accessType === "EMERGENCY" &&
+            Array.isArray(req.emergencyCategories) &&
+            req.emergencyCategories.length > 0
+                ? filterPatientRecordForEmergency(
+                      patient.toObject ? patient.toObject() : patient,
+                      req.emergencyCategories
+                  )
+                : patient;
+
         res.status(200).json({
             success: true,
-            patient,
+            patient: responsePatient,
             card,
         });
     } catch (error) {
@@ -330,6 +351,15 @@ export const getMyHealthCard = async (req, res) => {
 
 export const downloadQRCodePNG = async (req, res) => {
     try {
+        if (req.accessType === "EMERGENCY") {
+            const cats = req.emergencyCategories || req.accessGrant?.emergencyCategories || [];
+            if (cats.length > 0 && !cats.includes("PATIENT_IDENTITY")) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Emergency policy does not include Patient Identity for Health Card QR access.",
+                });
+            }
+        }
         const patient = await Patient.findById(
             req.params.id
         );
@@ -393,6 +423,15 @@ export const downloadHealthCardPDF = async (
     res
 ) => {
     try {
+        if (req.accessType === "EMERGENCY") {
+            const cats = req.emergencyCategories || req.accessGrant?.emergencyCategories || [];
+            if (cats.length > 0 && !cats.includes("PATIENT_IDENTITY")) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Emergency policy does not include Patient Identity for Health Card PDF export.",
+                });
+            }
+        }
         const patient = await Patient.findById(
             req.params.id
         );
@@ -486,7 +525,7 @@ export const downloadHealthCardPDF = async (
 
         const formatDate = (value) => {
             if (!value) {
-                return "-";
+                return "Not recorded";
             }
 
             const date = new Date(value);
@@ -495,9 +534,11 @@ export const downloadHealthCardPDF = async (
                 return safeText(value);
             }
 
-            return date.toLocaleDateString(
-                "en-IN"
-            );
+            const day = String(date.getDate()).padStart(2, "0");
+            const month = String(date.getMonth() + 1).padStart(2, "0");
+            const year = date.getFullYear();
+
+            return `${day}/${month}/${year}`;
         };
 
         /*
@@ -712,16 +753,54 @@ export const downloadHealthCardPDF = async (
 
         if (logoPath) {
             try {
+                const iconSize = 36;
+                const iconX = startX + 18;
+                const iconY = startY + 15;
+
+                doc.save();
+                doc.roundedRect(
+                    iconX,
+                    iconY,
+                    iconSize,
+                    iconSize,
+                    8
+                ).clip();
+
                 doc.image(
                     logoPath,
-                    startX + 18,
-                    startY + 13,
+                    iconX,
+                    iconY,
                     {
-                        fit: [225, 56],
-                        align: "left",
+                        fit: [iconSize, iconSize],
+                        align: "center",
                         valign: "center",
                     }
                 );
+                doc.restore();
+
+                doc.font("Helvetica-Bold")
+                    .fontSize(15)
+                    .fillColor("#FFFFFF")
+                    .text(
+                        "MEDJARVIS",
+                        iconX + iconSize + 9,
+                        iconY + 4,
+                        {
+                            width: 170,
+                        }
+                    );
+
+                doc.font("Helvetica")
+                    .fontSize(8)
+                    .fillColor("#D8E9DE")
+                    .text(
+                        "Rural Health Intelligence",
+                        iconX + iconSize + 10,
+                        iconY + 22,
+                        {
+                            width: 170,
+                        }
+                    );
             } catch {
                 drawMedJarvisLogoFallback(
                     doc,
@@ -742,28 +821,30 @@ export const downloadHealthCardPDF = async (
          */
 
         doc.font("Helvetica-Bold")
-            .fontSize(10.5)
+            .fontSize(12)
             .fillColor("#FFFFFF")
             .text(
                 "DIGITAL HEALTH CARD",
-                startX + 335,
-                startY + 18,
+                startX + 280,
+                startY + 19,
                 {
-                    width: 110,
+                    width: 150,
                     align: "right",
+                    lineBreak: false,
                 }
             );
 
         doc.font("Helvetica-Bold")
-            .fontSize(7.8)
+            .fontSize(9)
             .fillColor("#DCEBE2")
             .text(
                 "Secure patient identity",
-                startX + 325,
+                startX + 260,
                 startY + 36,
                 {
-                    width: 120,
+                    width: 150,
                     align: "right",
+                    lineBreak: false,
                 }
             );
 
@@ -1601,11 +1682,11 @@ export const scanHealthCard = async (
             medJarvisId,
         } = req.params;
 
-        const patient =
-            await Patient.findOne({
-                medJarvisId:
-                    medJarvisId.trim(),
-            });
+        const patient = await Patient.findOne({
+            medJarvisId: medJarvisId.trim(),
+        }).select(
+            "firstName lastName medJarvisId age gender bloodGroup village status _id"
+        );
 
         console.log(
             "FOUND PATIENT:",

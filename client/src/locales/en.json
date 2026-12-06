@@ -9,6 +9,7 @@
   "login": "Login",
   "logout": "Logout",
   "dashboard": "Dashboard",
+  "my_health": "My Health",
   "patients": "Patients",
   "patient_summary": "Patient Summary",
   "register_patient": "Register Patient",

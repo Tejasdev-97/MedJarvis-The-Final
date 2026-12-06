@@ -25,6 +25,10 @@ export const emergencyAccess = (data) =>
 export const getMyPatients = () =>
     api.get("/access-grants/my-patients");
 
+/** Get non-clinical access/scope status for a specific patient */
+export const getPatientAccessStatus = (patientId) =>
+    api.get(`/access-grants/patient-status/${encodeURIComponent(patientId)}`);
+
 // ── PATIENT ───────────────────────────────────────────────────
 
 /** Get pending access requests */
@@ -54,3 +58,20 @@ export const denyGrant = (grantId) =>
 /** Revoke an active grant */
 export const revokeGrant = (grantId) =>
     api.patch(`/access-grants/${grantId}/revoke`);
+
+/**
+ * Get a patient's own external records for a specific PENDING grant.
+ * Used by the Privacy Center document-selection step.
+ */
+export const getExternalRecordsForGrant = (grantId) =>
+    api.get(`/access-grants/${grantId}/external-records`);
+
+// ── WORKFLOW B: PATIENT SCANS PROVIDER QR ─────────────────────
+
+/** Verify scanned provider identity on backend */
+export const verifyProviderQr = (providerId) =>
+    api.get(`/access-grants/provider/${encodeURIComponent(providerId)}`);
+
+/** Create an ACTIVE patient-initiated consent grant via provider QR */
+export const grantViaProviderQr = (data) =>
+    api.post("/access-grants/grant-via-qr", data);

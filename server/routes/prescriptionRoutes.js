@@ -22,6 +22,7 @@ router.post(
     "/",
     protect,
     authorizeRoles("Doctor"),
+    requirePatientAccess({ scope: "PRESCRIPTIONS", allowEmergency: false }),
     addPrescription
 );
 
