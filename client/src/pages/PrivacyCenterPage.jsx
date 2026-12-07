@@ -8,7 +8,6 @@ import {
     Eye,
     EyeOff,
     Key,
-    Clock,
     RefreshCw,
     CheckCircle,
     XCircle,
@@ -17,7 +16,6 @@ import {
     ChevronDown,
     ChevronUp,
     Clipboard,
-    Lock,
     Unlock,
 } from "lucide-react";
 import {
@@ -92,11 +90,28 @@ function formatDate(dateStr) {
     });
 }
 
+const EMERGENCY_CATEGORY_LABELS = {
+    PATIENT_IDENTITY: "Patient Identity & Basic Details",
+    BLOOD_GROUP: "Blood Group",
+    ALLERGIES: "Allergies",
+    CURRENT_MEDICATIONS: "Current Medications",
+    MEDICAL_CONDITIONS: "Existing Medical Conditions",
+    RECENT_VITALS: "Recent Vital Signs",
+    EMERGENCY_CONTACTS: "Emergency Contacts",
+    RECENT_HISTORY: "Recent Medical History",
+};
+
 // ── ScopeTag ───────────────────────────────────────────────────
-function ScopeTag({ scope }) {
+function ScopeTag({ scope, label, isEmergency = false }) {
     return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100">
-            {SCOPE_LABELS[scope] || scope}
+        <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${
+                isEmergency
+                    ? "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800"
+                    : "bg-indigo-50 text-indigo-700 border-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800"
+            }`}
+        >
+            {label || SCOPE_LABELS[scope] || scope}
         </span>
     );
 }
@@ -109,9 +124,25 @@ function GrantCard({ grant, onApprove, onDeny, onRevoke, loading }) {
     const providerName = grant.provider?.displayName || "Unknown Provider";
     const providerRole = grant.provider?.role || "";
     const providerHospital = grant.provider?.hospital || "";
+    const isEmergencyGrant =
+        grant.status === "EMERGENCY" ||
+        (grant.isEmergency &&
+            grant.status !== "REVOKED" &&
+            grant.status !== "EXPIRED");
+    const canRevoke =
+        grant.status === "ACTIVE" || grant.status === "EMERGENCY";
+    const emergencyCategories = Array.isArray(grant.emergencyCategories)
+        ? grant.emergencyCategories
+        : [];
 
     return (
-        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm">
+        <div
+            className={`bg-white dark:bg-slate-800 border rounded-2xl overflow-hidden shadow-sm ${
+                isEmergencyGrant
+                    ? "border-red-200 dark:border-red-800/80"
+                    : "border-slate-200 dark:border-slate-700"
+            }`}
+        >
             {/* Header */}
             <div className="flex items-center gap-3 p-4">
                 <div className="w-10 h-10 rounded-full bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center flex-shrink-0">
@@ -139,8 +170,38 @@ function GrantCard({ grant, onApprove, onDeny, onRevoke, loading }) {
 
             {/* Scopes */}
             <div className="px-4 pb-3 flex flex-wrap gap-1.5">
-                {grant.scopes?.map((s) => <ScopeTag key={s} scope={s} />)}
+                {isEmergencyGrant && emergencyCategories.length > 0
+                    ? emergencyCategories.map((cat) => (
+                          <ScopeTag
+                              key={cat}
+                              scope={cat}
+                              label={EMERGENCY_CATEGORY_LABELS[cat] || cat}
+                              isEmergency
+                          />
+                      ))
+                    : grant.scopes?.map((s) => (
+                          <ScopeTag
+                              key={s}
+                              scope={s}
+                              isEmergency={isEmergencyGrant}
+                          />
+                      ))}
             </div>
+
+            {grant.status === "EMERGENCY" && (
+                <div className="mx-4 mb-3 px-3 py-2 rounded-xl bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 space-y-0.5">
+                    <p className="font-semibold flex items-center gap-1.5">
+                        <AlertTriangle size={13} className="shrink-0" />
+                        Emergency Break-Glass Override
+                        {grant.expiresAt ? ` · Expires ${formatDate(grant.expiresAt)}` : ""}
+                    </p>
+                    {grant.emergencyReason && (
+                        <p className="text-red-700/90 dark:text-red-200/90">
+                            Reason: {grant.emergencyReason}
+                        </p>
+                    )}
+                </div>
+            )}
 
             {/* Expanded details */}
             {expanded && (
@@ -193,15 +254,16 @@ function GrantCard({ grant, onApprove, onDeny, onRevoke, loading }) {
                 </div>
             )}
 
-            {grant.status === "ACTIVE" && (
+            {canRevoke && (
                 <div className="px-4 pb-4">
                     <button
-                        onClick={() => onRevoke(grant._id)}
+                        type="button"
+                        onClick={() => onRevoke(grant._id, isEmergencyGrant)}
                         disabled={loading}
-                        className="w-full flex items-center justify-center gap-2 py-2 px-4 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 rounded-xl text-sm font-medium border border-red-100 dark:border-red-800 transition-all disabled:opacity-60"
+                        className="w-full flex items-center justify-center gap-2 py-2 px-4 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 rounded-xl text-sm font-medium border border-red-100 dark:border-red-800 transition-all cursor-pointer disabled:opacity-60"
                     >
                         <Unlock size={15} />
-                        Revoke Access
+                        {isEmergencyGrant ? "Revoke Emergency Access" : "Revoke Access"}
                     </button>
                 </div>
             )}
@@ -270,27 +332,27 @@ export default function PrivacyCenterPage() {
         setTimeout(() => setToast(null), 3500);
     };
 
-    const loadGrants = useCallback(async () => {
+    const loadGrants = useCallback(async ({ silent = false } = {}) => {
         try {
-            setLoading(true);
+            if (!silent) setLoading(true);
             const res = await getMyGrants();
             setGrants(res.data.data || []);
         } catch {
-            showToast("Failed to load active grants.", "error");
+            if (!silent) showToast("Failed to load active grants.", "error");
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     }, []);
 
-    const loadPending = useCallback(async () => {
+    const loadPending = useCallback(async ({ silent = false } = {}) => {
         try {
-            setLoading(true);
+            if (!silent) setLoading(true);
             const res = await getPendingRequests();
             setPending(res.data.data || []);
         } catch {
-            showToast("Failed to load pending requests.", "error");
+            if (!silent) showToast("Failed to load pending requests.", "error");
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     }, []);
 
@@ -308,30 +370,49 @@ export default function PrivacyCenterPage() {
         }
     }, []);
 
-    const loadEmergencyAlerts = useCallback(async () => {
+    const loadEmergencyAlerts = useCallback(async ({ silent = false } = {}) => {
         try {
-            setLoading(true);
+            if (!silent) setLoading(true);
             const res = await getPatientEmergencyNotifications();
             setEmergencyAlerts(res.data?.data?.notifications || []);
         } catch {
-            showToast("Failed to load emergency alerts.", "error");
+            if (!silent) showToast("Failed to load emergency alerts.", "error");
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     }, []);
 
     useEffect(() => {
-        if (tab === "active") loadGrants();
-        else if (tab === "pending") loadPending();
-        else if (tab === "ledger") loadLedger(1);
-        else if (tab === "alerts") loadEmergencyAlerts();
-    }, [tab]);
+        let cancelled = false;
+        Promise.resolve().then(() => {
+            if (cancelled) return;
+            if (tab === "active") loadGrants();
+            else if (tab === "pending") loadPending();
+            else if (tab === "ledger") loadLedger(1);
+            else if (tab === "alerts") loadEmergencyAlerts();
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [tab, loadGrants, loadPending, loadLedger, loadEmergencyAlerts]);
 
     useEffect(() => {
-        getPatientEmergencyNotifications()
-            .then((r) => setEmergencyAlerts(r.data?.data?.notifications || []))
-            .catch(() => {});
-    }, []);
+        if (initialTab !== "active") {
+            getMyGrants()
+                .then((r) => setGrants(r.data.data || []))
+                .catch(() => {});
+        }
+        if (initialTab !== "pending") {
+            getPendingRequests()
+                .then((r) => setPending(r.data.data || []))
+                .catch(() => {});
+        }
+        if (initialTab !== "alerts") {
+            getPatientEmergencyNotifications()
+                .then((r) => setEmergencyAlerts(r.data?.data?.notifications || []))
+                .catch(() => {});
+        }
+    }, [initialTab]);
 
     const handleAcknowledgeAlert = async (alertId) => {
         try {
@@ -416,13 +497,35 @@ export default function PrivacyCenterPage() {
         }
     };
 
-    const handleRevoke = async (grantId) => {
-        if (!window.confirm("Revoke this provider's access to your health data?")) return;
+    const handleRevoke = async (grantId, isEmergency = false) => {
+        const confirmMsg = isEmergency
+            ? "Revoke this emergency break-glass access immediately? The provider will lose access to your health data."
+            : "Revoke this provider's access to your health data?";
+        if (!window.confirm(confirmMsg)) return;
         try {
             setActionLoading(true);
             await revokeGrant(grantId);
-            showToast("Access revoked.");
-            loadGrants();
+            const revokedIso = new Date().toISOString();
+            setGrants((prev) => prev.filter((g) => g._id !== grantId));
+            setEmergencyAlerts((prev) =>
+                prev.map((a) =>
+                    String(a.accessGrantId) === String(grantId)
+                        ? {
+                              ...a,
+                              grantStatus: "REVOKED",
+                              grantRevokedAt: revokedIso,
+                              isGrantActive: false,
+                          }
+                        : a
+                )
+            );
+            showToast(
+                isEmergency
+                    ? "Emergency break-glass access revoked."
+                    : "Access revoked."
+            );
+            loadGrants({ silent: true });
+            loadEmergencyAlerts({ silent: true });
         } catch (err) {
             showToast(err.response?.data?.message || "Failed to revoke.", "error");
         } finally {
@@ -452,7 +555,10 @@ export default function PrivacyCenterPage() {
     };
 
     const pendingCount = pending.length;
-    const activeCount = grants.filter((g) => g.status === "ACTIVE").length;
+    const emergencyActiveCount = grants.filter((g) => g.status === "EMERGENCY").length;
+    const activeCount = grants.filter(
+        (g) => g.status === "ACTIVE" || g.status === "EMERGENCY"
+    ).length;
     const unreadEmergencyCount = emergencyAlerts.filter((a) => !a.isRead).length;
 
     const TABS = [
@@ -498,6 +604,7 @@ export default function PrivacyCenterPage() {
                             if (tab === "active") loadGrants();
                             else if (tab === "pending") loadPending();
                             else if (tab === "ledger") loadLedger(1);
+                            else if (tab === "alerts") loadEmergencyAlerts();
                         }}
                         className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 transition-colors"
                     >
@@ -512,6 +619,12 @@ export default function PrivacyCenterPage() {
                     <ShieldCheck size={16} className="text-emerald-600" />
                     <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">{activeCount} Active</span>
                 </div>
+                {emergencyActiveCount > 0 && (
+                    <div className="flex items-center gap-2 px-4 py-2 bg-red-50 dark:bg-red-900/20 rounded-xl border border-red-200 dark:border-red-800">
+                        <AlertTriangle size={16} className="text-red-600 dark:text-red-400" />
+                        <span className="text-sm font-semibold text-red-700 dark:text-red-300">{emergencyActiveCount} Emergency Override</span>
+                    </div>
+                )}
                 {pendingCount > 0 && (
                     <div className="flex items-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800">
                         <ShieldAlert size={16} className="text-amber-600" />
@@ -655,65 +768,109 @@ export default function PrivacyCenterPage() {
                             </p>
                         </div>
                     )}
-                    {emergencyAlerts.map((alert) => (
-                        <div
-                            key={alert._id}
-                            className={`rounded-2xl border p-4 space-y-2.5 ${
-                                !alert.isRead
-                                    ? "bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800"
-                                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
-                            }`}
-                        >
-                            <div className="flex items-start justify-between gap-2">
-                                <div>
-                                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                                        <AlertTriangle size={15} className="text-red-600 dark:text-red-400" />
-                                        {alert.accessedByName} ({alert.accessedByRole})
-                                    </p>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                                        {new Date(alert.createdAt).toLocaleString("en-IN")} · Duration: {alert.durationMinutes || 60} mins
-                                    </p>
-                                </div>
-                                <span
-                                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                                        !alert.isRead
-                                            ? "bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-200"
-                                            : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                    }`}
-                                >
-                                    {!alert.isRead ? "Unread" : "Acknowledged"}
-                                </span>
-                            </div>
-                            <p className="text-xs text-slate-700 dark:text-slate-300">
-                                <strong>Reason:</strong> {alert.emergencyReason}
-                            </p>
-                            {Array.isArray(alert.categoriesShared) && alert.categoriesShared.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                    {alert.categoriesShared.map((c) => (
+                    {emergencyAlerts.map((alert) => {
+                        const grantStatus =
+                            alert.grantStatus ||
+                            (alert.accessGrantId ? "EMERGENCY" : null);
+                        const canRevokeAlertGrant =
+                            Boolean(alert.accessGrantId) &&
+                            grantStatus === "EMERGENCY";
+
+                        return (
+                            <div
+                                key={alert._id}
+                                className={`rounded-2xl border p-4 space-y-2.5 ${
+                                    !alert.isRead || canRevokeAlertGrant
+                                        ? "bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800"
+                                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                                }`}
+                            >
+                                <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                                            <AlertTriangle size={15} className="text-red-600 dark:text-red-400" />
+                                            {alert.accessedByName} ({alert.accessedByRole})
+                                        </p>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                            {new Date(alert.createdAt).toLocaleString("en-IN")} · Duration: {alert.durationMinutes || 60} mins
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                        {grantStatus === "EMERGENCY" && (
+                                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-200 dark:border-amber-700">
+                                                Access Active
+                                            </span>
+                                        )}
+                                        {grantStatus === "REVOKED" && (
+                                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600">
+                                                Revoked
+                                            </span>
+                                        )}
+                                        {grantStatus === "EXPIRED" && (
+                                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-400">
+                                                Expired
+                                            </span>
+                                        )}
                                         <span
-                                            key={c}
-                                            className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                                !alert.isRead
+                                                    ? "bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-200"
+                                                    : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                            }`}
                                         >
-                                            {c}
+                                            {!alert.isRead ? "Unread" : "Acknowledged"}
                                         </span>
-                                    ))}
+                                    </div>
                                 </div>
-                            )}
-                            {!alert.isRead && (
-                                <div className="pt-1 flex justify-end">
-                                    <button
-                                        type="button"
-                                        disabled={actionLoading}
-                                        onClick={() => handleAcknowledgeAlert(alert._id)}
-                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2D6A4F] hover:bg-[#1B4332] text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
-                                    >
-                                        <CheckCircle size={13} />
-                                        Acknowledge
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    ))}
+                                <p className="text-xs text-slate-700 dark:text-slate-300">
+                                    <strong>Reason:</strong> {alert.emergencyReason}
+                                </p>
+                                {alert.grantRevokedAt && grantStatus === "REVOKED" && (
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        Access revoked on {formatDate(alert.grantRevokedAt)}
+                                    </p>
+                                )}
+                                {Array.isArray(alert.categoriesShared) && alert.categoriesShared.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {alert.categoriesShared.map((c) => (
+                                            <span
+                                                key={c}
+                                                className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                            >
+                                                {c}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                                {(!alert.isRead || canRevokeAlertGrant) && (
+                                    <div className="pt-1 flex items-center justify-end gap-2 flex-wrap">
+                                        {canRevokeAlertGrant && (
+                                            <button
+                                                type="button"
+                                                disabled={actionLoading}
+                                                onClick={() => handleRevoke(alert.accessGrantId, true)}
+                                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                                            >
+                                                <Unlock size={13} />
+                                                Revoke Access
+                                            </button>
+                                        )}
+                                        {!alert.isRead && (
+                                            <button
+                                                type="button"
+                                                disabled={actionLoading}
+                                                onClick={() => handleAcknowledgeAlert(alert._id)}
+                                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2D6A4F] hover:bg-[#1B4332] text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                                            >
+                                                <CheckCircle size={13} />
+                                                Acknowledge
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
                 </div>
             )}
 

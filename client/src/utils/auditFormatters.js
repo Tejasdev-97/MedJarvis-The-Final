@@ -11,6 +11,7 @@ export const ACTION_PRESENTATION_MAP = {
     EMERGENCY_CASE_ACCEPTED: "Ambulance staff accepted an emergency case",
     EMERGENCY_PATIENT_HANDED_OVER: "Patient successfully handed over",
     EMERGENCY_ACCESS: "Emergency break-glass access invoked",
+    EMERGENCY_ACCESS_REVOKED: "Emergency break-glass access revoked",
     EMERGENCY_CASE_ASSIGNED: "Ambulance assigned to emergency case",
     EMERGENCY_STATUS_UPDATED: "Emergency case status updated",
 

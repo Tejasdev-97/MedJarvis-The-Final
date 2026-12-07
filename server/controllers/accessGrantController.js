@@ -449,6 +449,18 @@ export const revokeAccess = async (req, res) => {
             });
         }
 
+        if (grant.expiresAt && new Date(grant.expiresAt) <= new Date()) {
+            grant.status = "EXPIRED";
+            if (grant.isEmergency && !grant.expiredRecordedAt) {
+                grant.expiredRecordedAt = new Date();
+            }
+            await grant.save();
+            return res.status(400).json({
+                success: false,
+                message: "This access grant has already expired.",
+            });
+        }
+
         grant.status = "REVOKED";
         grant.revokedAt = new Date();
         await grant.save();
@@ -456,11 +468,21 @@ export const revokeAccess = async (req, res) => {
         await createAuditLog({
             user: req.user.accountId,
             patient: grant.patient,
-            action: "CONSENT_REVOKED",
+            action: grant.isEmergency ? "EMERGENCY_ACCESS_REVOKED" : "CONSENT_REVOKED",
+            details: grant.isEmergency
+                ? "Patient revoked emergency break-glass access."
+                : "",
             profile: req.user.profileId,
             role: req.user.role,
             actionCategory: "CONSENT_REVOKED",
             accessGrantId: grant._id,
+            consentMethod: grant.consentMethod || "",
+            isEmergency: Boolean(grant.isEmergency),
+            emergencyReason: grant.emergencyReason || "",
+            dataCategories:
+                grant.emergencyCategories?.length > 0
+                    ? grant.emergencyCategories
+                    : grant.scopes || [],
             result: "SUCCESS",
             ipAddress: req.ip || "",
         });

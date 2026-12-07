@@ -39,8 +39,8 @@ export const getEmergencyConfig = async (req, res) => {
         if (role === "Super Admin") {
             const smsConfigured = Boolean(
                 process.env.TWILIO_ACCOUNT_SID &&
-                    process.env.TWILIO_AUTH_TOKEN &&
-                    process.env.TWILIO_PHONE_NUMBER
+                process.env.TWILIO_AUTH_TOKEN &&
+                process.env.TWILIO_PHONE_NUMBER
             );
 
             return res.json({
@@ -623,12 +623,51 @@ export const getPatientEmergencyNotifications = async (req, res) => {
             .limit(30)
             .lean();
 
-        const unreadCount = notifications.filter((n) => !n.isRead).length;
+        const grantIds = notifications
+            .map((n) => n.accessGrantId)
+            .filter(Boolean);
+
+        const relatedGrants =
+            grantIds.length > 0
+                ? await AccessGrant.find({ _id: { $in: grantIds } })
+                    .select("status expiresAt revokedAt")
+                    .lean()
+                : [];
+
+        const grantMap = new Map(
+            relatedGrants.map((g) => [String(g._id), g])
+        );
+
+        const now = new Date();
+        const enrichedNotifications = notifications.map((n) => {
+            const grant = n.accessGrantId
+                ? grantMap.get(String(n.accessGrantId))
+                : null;
+            const effectiveExpiresAt =
+                grant?.expiresAt || n.grantExpiresAt || null;
+            let grantStatus = grant?.status || null;
+            if (
+                grantStatus === "EMERGENCY" &&
+                effectiveExpiresAt &&
+                new Date(effectiveExpiresAt) <= now
+            ) {
+                grantStatus = "EXPIRED";
+            }
+            return {
+                ...n,
+                grantStatus,
+                grantExpiresAt: effectiveExpiresAt,
+                grantRevokedAt: grant?.revokedAt || null,
+                isGrantActive: grantStatus === "EMERGENCY",
+            };
+        });
+
+        const unreadCount = enrichedNotifications.filter((n) => !n.isRead).length;
 
         return res.json({
             success: true,
             data: {
-                notifications,
+                notifications: enrichedNotifications,
                 unreadCount,
             },
         });
